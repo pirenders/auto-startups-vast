@@ -7,9 +7,11 @@
 # size: ~75GB with all four workflows and the official base; the Regen 2K weights (~13GB LoRAs) and the Fast VAE are skipped unless that workflow is picked
 # min_vram: 24GB
 # nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG]
-# usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard|all] [--loras=used|all|<keys>]
+# usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard|all] [--loras=used|all|<keys>] [--hf-token=hf_...]
 #   --interactive  Prompt for HF_TOKEN (hidden), platform, the workflows and the diffusion
 #                  model. Needs a TTY (tmux pane or foreground shell).
+#   --hf-token=    HuggingFace token (or env HF_TOKEN=...). When given, --interactive
+#                  skips the token prompt.
 #   --platform=    Force platform: lium, vast, or runpod (auto-detected by default).
 #                  On Lium: installs ComfyUI if missing, installs cloudflared, and publishes a trycloudflare URL to /workspace/comfyui_url.txt (and /root/comfyui_url.txt).
 #   --workflows=   Which render workflows to provision (or env WORKFLOWS=...): names or numbers
@@ -123,6 +125,7 @@ for arg in "$@"; do
         --platform=*) PLATFORM_ARG="$(echo "${arg#--platform=}" | tr 'A-Z' 'a-z')" ;;
         --workflows=*) WORKFLOWS_ARG="${arg#--workflows=}" ;;
         --loras=*) LORAS_ARG="${arg#--loras=}" ;;
+        --hf-token=*) export HF_TOKEN="${arg#--hf-token=}" ;;
         -h|--help)
             sed -n '/^# usage:/,/^# ---$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
             exit 0
@@ -167,13 +170,16 @@ fi
 # ── Interactive HF_TOKEN & platform prompt (--interactive) ──
 if [ "$INTERACTIVE" = "1" ]; then
     echo "==> Interactive mode — collecting HF_TOKEN"
-    if [ ! -t 0 ]; then
+    if [ -n "${HF_TOKEN:-}" ]; then
+        # Passed with --hf-token= or HF_TOKEN=... — no prompt.
+        case "$HF_TOKEN" in
+            hf_*) echo "  ✅ HF_TOKEN provided (${#HF_TOKEN} chars) — skipping the prompt" ;;
+            *)    echo "  ⚠️  HF_TOKEN provided but does not start with 'hf_' — continuing, but downloads may 401." ;;
+        esac
+    elif [ ! -t 0 ]; then
         echo "  ⚠️  stdin is not a TTY — nothing to read."
         echo "      Run in a tmux pane or a foreground shell (no stdin pipe), then re-run."
     else
-        if [ -n "${HF_TOKEN:-}" ]; then
-            echo "  ℹ️  HF_TOKEN already in env (${#HF_TOKEN} chars) — press Enter to keep it."
-        fi
         # -s hides the token from the terminal; `|| true` keeps `set -e` from
         # aborting the whole script on EOF (e.g. someone pipes stdin in anyway).
         read -rsp "  🔑 Enter HF_TOKEN (hidden, Enter = use existing env/config): " _HF_INPUT || true
