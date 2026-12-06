@@ -1,13 +1,13 @@
 #!/bin/bash
 # ---
 # name: MiniMax H3 — Story Studio render workflows
-# workflow: BUNNY_SelfLift_12GB_LORA, MinimaxH3_2Stage_Pika_Regen2K_Final, video_pika_h3_flex_ref2va, minimax-h3.ui_v2_1_stage
+# workflow: BUNNY_SelfLift_12GB_LORA, MinimaxH3_2Stage_Pika_Regen2K_Final, video_pika_h3_flex_ref2va, minimax-h3.ui_v2_1_stage, minimax-h3-i2v-2stage-latent-upscale-Singularity, H3-Character-Swap-Relay-V2, H3 Character Swap v1 Ref2VA
 # aliases: [minimax-h3, story-studio-h3, minimax-h3-2stage-nvidia-upscale, h3-nvidia-upscale, MinimaxH3_2Stage-NVIDIA_UPSCALE]
 # description: Provisions ONLY what the Render page's workflows need (web/src/server/render/workflows.ts). Pick the workflows you will run and the script installs just their custom-node packs and workflow-specific weights; every LoRA the app can load (turbo slot + fight LoRAs) is always downloaded. On Lium: installs ComfyUI if missing, installs cloudflared, and exposes ComfyUI via a trycloudflare tunnel saved to /workspace/comfyui_url.txt.
 # size: ~75GB with all four workflows and the official base; the Regen 2K weights (~13GB LoRAs) and the Fast VAE are skipped unless that workflow is picked
 # min_vram: 24GB
-# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG]
-# usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard|all] [--loras=used|all|<keys>] [--no-upscale] [--hf-token=hf_...]
+# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG, Comfyui_Minimax_h3_latent_Upscaler, h3-relay]
+# usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard,latent2stage|all] [--loras=used|all|<keys>] [--no-upscale] [--hf-token=hf_...]
 #   --interactive  Prompt for HF_TOKEN (hidden), platform, the workflows, the LoRAs, the
 #                  second stage and the diffusion model. Needs a TTY (tmux pane or foreground shell).
 #   --hf-token=    HuggingFace token (or env HF_TOKEN=...). When given, --interactive
@@ -15,7 +15,7 @@
 #   --platform=    Force platform: lium, vast, or runpod (auto-detected by default).
 #                  On Lium: installs ComfyUI if missing, installs cloudflared, and publishes a trycloudflare URL to /workspace/comfyui_url.txt (and /root/comfyui_url.txt).
 #   --workflows=   Which render workflows to provision (or env WORKFLOWS=...): names or numbers
-#                  1=bunny 2=regen2k 3=flex 4=standard 5=all. Non-interactive default: all;
+#                  1=bunny 2=regen2k 3=flex 4=standard 5=latent2stage 6=all. Non-interactive default: all;
 #                  interactive prompt default: 4 (standard).
 #     bunny     BUNNY SelfLift          (BUNNY_SelfLift_12GB_LORA_RELAY_VSR_RIFE.json), optional;
 #                 SelfLift lowers output quality, so pick it only to reproduce older renders
@@ -28,6 +28,10 @@
 #                 weights: latent upscaler, Fast VAE, Open-H3 Regenerate 2K + Sharp curve LoRAs, LMS LoRA, RMBG-2.0
 #     flex      Pika H3 Flex            (video_pika_h3_flex_ref2va.json)  core nodes only
 #     standard  MiniMax H3 1-stage      (minimax-h3.ui_v2_1_stage.json)   core nodes only
+#     latent2stage  2-stage latent upscale (minimax-h3-i2v-2stage-latent-upscale-Singularity.json)
+#                 nodes: comfyui-minimax-h3-audio-T8 (MiniMaxH3DualClockSamplerT8),
+#                        Comfyui_Minimax_h3_latent_Upscaler (MinimaxH3LatentUpscaler3D), ComfyUI-KJNodes
+#                 weights: V2 latent upscaler; its JSON loads Singularity Pruned v1.3 (diffusion choice 5)
 #   --loras=       Which turbo-slot LoRAs to download (or env LORAS=...).
 #                  1=used 2=all. Non-interactive default: all. Interactive prompt default: 1 (used).
 #     used      the two turbo LoRAs we actually render with:
@@ -41,6 +45,11 @@
 #   --no-upscale   Skip the second stage (or env UPSCALE=0): RIFE frame interpolation
 #                  (ComfyUI-Frame-Interpolation) and RelayVSR x2 are installed by default for
 #                  every workflow selection. BUNNY needs both, so picking bunny keeps them.
+#   Character swap (every run): the H3 Relay node pack (akatz-ai/h3-relay, needs ffmpeg on PATH),
+#   SAM 3.1 (checkpoints/sam3.1_multiplex_fp16), FL2V turbo 8-step v1.0 768p and the
+#   Character Swap V1.5 LoRA (h3_character_swap_v1.5) for H3-Character-Swap-Relay-V2, plus the V1 LoRA
+#   (h3_character_swap_pro4500_1000) for the single-pass "H3 Character Swap v1 Ref2VA" workflow.
+#   Both swap workflows run on the official ref2va base.
 #   Always installed: ComfyUI-VideoHelperSuite (VHS_LoadVideo loads reference videos in every
 #   ref2va graph the app builds), the shared VAEs/text encoder, the Singularity v2 LoRA
 #   (minimax_h3_singularity_v2_lora_avg_rank_351_bf16, not a turbo LoRA) and the
@@ -56,6 +65,8 @@
 #                 (WarmBloodAban/Minimax-h3_Singularity)
 #     [choice 4]  fasth3_omniref_8step_pruned_int8_convrot.safetensors
 #                 (FastVideo/FastH3-Omni-Comfy, inside its diffusion_models/ subdir)
+#     [choice 5]  Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors
+#                 (WarmBloodAban/Minimax-h3_Singularity): the 2-stage latent-upscale JSON's base
 #   All four are DIFFERENT weight files (hybrid ~19.5GiB, Singularity V2
 #   ~31.7GiB unpruned, FastH3 Omni ~20.7GiB), NOT aliases. The app sets the
 #   UNETLoader from the checkpoint chosen before queueing (Story Studio Render
@@ -66,7 +77,7 @@ set -e
 
 # ── Workflow selection helpers ──
 # SELECTED_WORKFLOWS is a space-separated list; everything below is gated on want <name>.
-ALL_WORKFLOWS="bunny regen2k flex standard"
+ALL_WORKFLOWS="bunny regen2k flex standard latent2stage"
 WORKFLOWS_ARG="${WORKFLOWS:-}"
 PLATFORM_ARG="${PLATFORM:-}"
 want() { case " $SELECTED_WORKFLOWS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
@@ -78,8 +89,9 @@ normalize_workflows() {
             2|regen2k|regen|pika_regen2k) out="$out regen2k" ;;
             3|flex|pika|pika_flex) out="$out flex" ;;
             4|standard|h3|h3_standard|1stage) out="$out standard" ;;
-            5|all) out="$ALL_WORKFLOWS" ;;
-            *) echo "  ⚠️  Unknown workflow '$tok' — ignored (use 1-5 or: bunny regen2k flex standard all)" >&2 ;;
+            5|latent2stage|latent|2stage|latent_2stage) out="$out latent2stage" ;;
+            6|all) out="$ALL_WORKFLOWS" ;;
+            *) echo "  ⚠️  Unknown workflow '$tok' — ignored (use 1-6 or: bunny regen2k flex standard latent2stage all)" >&2 ;;
         esac
     done
     for tok in $ALL_WORKFLOWS; do
@@ -223,7 +235,8 @@ if [ "$INTERACTIVE" = "1" ]; then
     echo "    2) regen2k   Pika Regen 2K      nodes: T8 audio, KJNodes, Easy-Use, MMH3-UltimateUpscale, Open-H3-Regenerate, RMBG; +13GB LoRAs"
     echo "    3) flex      Pika H3 Flex       core nodes only"
     echo "    4) standard  MiniMax H3 1-stage core nodes only  [default]"
-    echo "    5) all"
+    echo "    5) latent2stage  2-stage latent upscale  nodes: T8 audio, LBH latent upscaler, KJNodes"
+    echo "    6) all"
     if [ ! -t 0 ]; then
         echo "  ⚠️  stdin is not a TTY — keeping: ${WORKFLOWS_ARG:-all}"
     else
@@ -302,6 +315,7 @@ HYBRID_REPO="smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models"
 HYBRID_FILE="minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"
 SINGULARITY_REPO="WarmBloodAban/Minimax-h3_Singularity"
 SINGULARITY_FILE="Minimax-h3_Singularity_ref2va_v2_int8.safetensors"
+SINGULARITY13_FILE="Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors"
 # FastH3 Omni's card pins its own vae/ and text_encoders/ copies, so the VAE and
 # text-encoder steps source them from this repo when choice 4 is picked
 # (byte-identical to Comfy-Org's, same LFS sha256 + size, verified 2026-10).
@@ -318,6 +332,8 @@ if [ "$INTERACTIVE" = "1" ]; then
     echo "         hybrid fl2va+ref2va int8, ~19.5GiB: i2v, long takes"
     echo "    3) $SINGULARITY_FILE"
     echo "         Singularity ref2va V2 int8 (unpruned), ~31.7GiB: BUNNY SelfLift default"
+    echo "    5) $SINGULARITY13_FILE"
+    echo "         Singularity ref2va Pruned v1.3 int8: the 2-stage latent-upscale JSON's base"
     echo "    4) $(basename "$FASTH3_FILE")"
     echo "         FastH3 Omni ref2v 8-step pruned int8, ~20.7GiB (no turbo LoRA needed)"
     if [ ! -t 0 ]; then
@@ -337,6 +353,10 @@ if [ "$INTERACTIVE" = "1" ]; then
                 DIFFUSION_REPO="$FASTH3_REPO"
                 DIFFUSION_FILE="$FASTH3_FILE"
                 ;;
+            5|singularity13|v1.3|pruned13)
+                DIFFUSION_REPO="$SINGULARITY_REPO"
+                DIFFUSION_FILE="$SINGULARITY13_FILE"
+                ;;
             1|official|Official|"") ;;
             *) echo "  ⚠️  Unrecognised choice '$_MDL_INPUT' — using the default (1)." ;;
         esac
@@ -349,6 +369,13 @@ if [ "$INTERACTIVE" = "1" ]; then
     fi
 else
     echo "==> Non-interactive: diffusion model = $(basename "$DIFFUSION_FILE") (official Comfy-Org ref2va pruned int8)"
+fi
+if want latent2stage && [ "$DIFFUSION_FILE" != "$SINGULARITY13_FILE" ]; then
+    echo "  ℹ️  The 2-stage latent-upscale JSON loads $SINGULARITY13_FILE; pick the downloaded"
+    echo "      $(basename "$DIFFUSION_FILE") on the Render page (or choose 5 to fetch v1.3)."
+fi
+if [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
+    echo "  ℹ️  Character swap is tested on the official ref2va base; this run fetches $(basename "$DIFFUSION_FILE")."
 fi
 if want regen2k && [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
     echo "  ⚠️  Pika Regen 2K's OpenH3RegenLora needs the official ref2va base — pick it on the Render page"
@@ -530,10 +557,18 @@ install_node() {
     INSTALLED_NODE_DIRS="$INSTALLED_NODE_DIRS $name"
 }
 
-# T8 audio pack: MiniMaxH3AVDecodeT8 / AudioConditioningT8 / AVLatentSeparateT8 and SolAttnMiniMax.
-if want bunny || want regen2k; then
+# T8 audio pack: MiniMaxH3AVDecodeT8 / AudioConditioningT8 / AVLatentSeparateT8, SolAttnMiniMax and
+# MiniMaxH3DualClockSamplerT8 (2-stage latent upscale).
+if want bunny || want regen2k || want latent2stage; then
     install_node https://github.com/T8mars/comfyui-minimax-h3-audio-T8
 fi
+# 2-stage latent upscale: MinimaxH3LatentUpscaler3D; KJNodes for the JSON's ModelPreviewOverrideKJ
+if want latent2stage; then
+    install_node https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler
+    install_node https://github.com/kijai/ComfyUI-KJNodes
+fi
+# Character swap (every run): H3 Relay windows, masks and sampling memory around native SAM 3 + H3 nodes
+install_node https://github.com/akatz-ai/h3-relay
 # BUNNY SelfLift
 if want bunny; then
     install_node https://github.com/slmonker/selflift-Avatar
@@ -579,6 +614,27 @@ if want_upscale; then
     [ -d "$CUSTOM_NODES_DIR/ComfyUI-Frame-Interpolation" ] \
         && echo "  ✅ ComfyUI-Frame-Interpolation installed (RIFE VFI)" \
         || echo "  ⚠️  ComfyUI-Frame-Interpolation missing"
+fi
+if want latent2stage; then
+    grep -rq "MinimaxH3LatentUpscaler3D" "$CUSTOM_NODES_DIR/Comfyui_Minimax_h3_latent_Upscaler" 2>/dev/null \
+        && echo "  ✅ MinimaxH3LatentUpscaler3D present" \
+        || echo "  ⚠️  Comfyui_Minimax_h3_latent_Upscaler missing MinimaxH3LatentUpscaler3D"
+    grep -rq "MiniMaxH3DualClockSamplerT8" "$CUSTOM_NODES_DIR/comfyui-minimax-h3-audio-T8" 2>/dev/null \
+        && echo "  ✅ MiniMaxH3DualClockSamplerT8 present" \
+        || echo "  ⚠️  comfyui-minimax-h3-audio-T8 missing MiniMaxH3DualClockSamplerT8 (git pull the pack)"
+fi
+grep -rq "H3RelayPrepareSource" "$CUSTOM_NODES_DIR/h3-relay" 2>/dev/null \
+    && echo "  ✅ h3-relay installed (character swap)" \
+    || echo "  ⚠️  h3-relay missing H3RelayPrepareSource — character swap will not run"
+# H3 Relay reads and writes media with ffmpeg/ffprobe on PATH
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+    echo "  📥 ffmpeg missing — installing (H3 Relay needs ffmpeg + ffprobe)"
+    if command -v apt-get >/dev/null 2>&1; then
+        (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg) >/dev/null 2>&1 \
+            || echo "  ⚠️  apt-get could not install ffmpeg — install it before running character swap"
+    else
+        echo "  ⚠️  no apt-get — install ffmpeg before running character swap"
+    fi
 fi
 if want regen2k; then
     [ -d "$CUSTOM_NODES_DIR/Comfyui-MMH3-UltimateUpscale" ] \
@@ -941,8 +997,8 @@ else
     echo "  ⏭️  skipped RelayVSR x2 (--no-upscale)"
 fi
 
-# ── Latent upscaler: BUNNY SelfLift + Pika Regen 2K ──
-if want bunny || want regen2k; then
+# ── Latent upscaler: BUNNY SelfLift, Pika Regen 2K, 2-stage latent upscale ──
+if want bunny || want regen2k || want latent2stage; then
     step "minimax_h3_latent_upscaler_3d_fp16.safetensors (Latent Upscaler 3D, nested repo)..."
     SRC="minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors"
     TGT="$BASE_DIR/latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16.safetensors"
@@ -959,6 +1015,21 @@ if want bunny || want regen2k; then
     # The workflows' upscaler dropdown names the _V2 file (same weights)
     link_alias "$TGT" "$BASE_DIR/latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16_V2.safetensors"
 fi
+
+# ── Character swap (H3 Relay recipe): every workflow selection ──
+step "sam3.1_multiplex_fp16.safetensors (SAM 3.1 - person masks for character swap)..."
+hf_download "Comfy-Org/sam3.1" "checkpoints/sam3.1_multiplex_fp16.safetensors" "$BASE_DIR"
+
+step "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors (LoRA - FL2V turbo 8-step v1.0, character swap)..."
+hf_download "lightx2v/Minimax-h3-Turbo" "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors" "$BASE_DIR/loras"
+
+step "h3_character_swap_v1.5.safetensors (LoRA - H3 Character Swap V1.5, the Relay V2 workflow)..."
+hf_download "akatz-ai/MiniMax-H3-Character-Swap-LoRA" "h3_character_swap_v1.5.safetensors" "$BASE_DIR/loras"
+
+step "h3_character_swap_pro4500_1000.safetensors (LoRA - H3 Character Swap V1, the single-pass V1 Ref2VA workflow)..."
+hf_download "akatz-ai/MiniMax-H3-Character-Swap-LoRA" "h3_character_swap_pro4500_1000.safetensors" "$BASE_DIR/loras"
+
+# ── 2-stage latent upscale: Singularity Pruned v1.3 comes from diffusion choice 5 ──
 
 # ── Pika Regen 2K only ──
 if want regen2k; then
@@ -1122,9 +1193,11 @@ for _wf in $SELECTED_WORKFLOWS; do
         regen2k)  echo "👉 Workflow: workflows/MinimaxH3_2Stage_Pika_Regen2K_Final.json" ;;
         flex)     echo "👉 Workflow: workflows/video_pika_h3_flex_ref2va.json" ;;
         standard) echo "👉 Workflow: workflows/minimax-h3.ui_v2_1_stage.json" ;;
+        latent2stage) echo "👉 Workflow: workflows/minimax-h3-i2v-2stage-latent-upscale-Singularity.json" ;;
     esac
 done
 echo "👉 Diffusion model on disk: $(basename "$DIFFUSION_FILE")"
+echo "👉 Character swap: h3-relay + SAM 3.1 + FL2V turbo 8-step + h3_character_swap_v1.5 (Relay V2) + h3_character_swap_pro4500_1000 (V1 Ref2VA), every run"
 echo "👉 Turbo-slot LoRAs on disk: $SELECTED_LORAS (pick only these on the Render page)"
 echo "👉 Upload an image in the LoadImage node"
 if [ -n "$CF_URL" ]; then
