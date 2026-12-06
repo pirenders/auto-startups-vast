@@ -7,17 +7,18 @@
 # size: ~75GB with all four workflows and the official base; the Regen 2K weights (~13GB LoRAs) and the Fast VAE are skipped unless that workflow is picked
 # min_vram: 24GB
 # nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG]
-# usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard|all] [--loras=used|all|<keys>] [--hf-token=hf_...]
-#   --interactive  Prompt for HF_TOKEN (hidden), platform, the workflows and the diffusion
-#                  model. Needs a TTY (tmux pane or foreground shell).
+# usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard|all] [--loras=used|all|<keys>] [--no-upscale] [--hf-token=hf_...]
+#   --interactive  Prompt for HF_TOKEN (hidden), platform, the workflows, the LoRAs, the
+#                  second stage and the diffusion model. Needs a TTY (tmux pane or foreground shell).
 #   --hf-token=    HuggingFace token (or env HF_TOKEN=...). When given, --interactive
 #                  skips the token prompt.
 #   --platform=    Force platform: lium, vast, or runpod (auto-detected by default).
 #                  On Lium: installs ComfyUI if missing, installs cloudflared, and publishes a trycloudflare URL to /workspace/comfyui_url.txt (and /root/comfyui_url.txt).
 #   --workflows=   Which render workflows to provision (or env WORKFLOWS=...): names or numbers
 #                  1=bunny 2=regen2k 3=flex 4=standard 5=all. Non-interactive default: all;
-#                  interactive prompt default: 1 (bunny).
-#     bunny     BUNNY SelfLift          (BUNNY_SelfLift_12GB_LORA.json)
+#                  interactive prompt default: 4 (standard).
+#     bunny     BUNNY SelfLift          (BUNNY_SelfLift_12GB_LORA_RELAY_VSR_RIFE.json), optional;
+#                 SelfLift lowers output quality, so pick it only to reproduce older renders
 #                 nodes: comfyui-minimax-h3-audio-T8 (incl. SolAttnMiniMax),
 #                        selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3
 #                 weights: V2 latent upscaler
@@ -27,20 +28,23 @@
 #                 weights: latent upscaler, Fast VAE, Open-H3 Regenerate 2K + Sharp curve LoRAs, LMS LoRA, RMBG-2.0
 #     flex      Pika H3 Flex            (video_pika_h3_flex_ref2va.json)  core nodes only
 #     standard  MiniMax H3 1-stage      (minimax-h3.ui_v2_1_stage.json)   core nodes only
-#   --loras=       Which turbo-slot / base LoRAs to download (or env LORAS=...).
+#   --loras=       Which turbo-slot LoRAs to download (or env LORAS=...).
 #                  1=used 2=all. Non-interactive default: all. Interactive prompt default: 1 (used).
-#     used      the three we actually render with:
-#                 ref2v-turbo  minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16 (BUNNY default turbo)
-#                 dmad8        minimax_h3_DMAD_8step_full_lora_avg_rank_58_bf16
-#                 singularity  minimax_h3_singularity_v2_lora_avg_rank_351_bf16
+#     used      the two turbo LoRAs we actually render with:
+#                 ref2v-turbo  minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16 (4 steps)
+#                 dmad8        minimax_h3_DMAD_8step_full_lora_avg_rank_58_bf16 (8 steps)
 #               + whatever the picked workflows' defaults load:
-#                 flex/regen2k -> flex (Pika adapter), standard -> dmad4
+#                 flex/regen2k -> flex (Pika adapter)
 #     all       every LoRA below
 #     <keys>    "used" plus extra keys, comma-separated, e.g. used,dmad4,turbo-v4
 #               extras: flex, turbo-v4, dmad4, regen-ic, fl2v-turbo
+#   --no-upscale   Skip the second stage (or env UPSCALE=0): RIFE frame interpolation
+#                  (ComfyUI-Frame-Interpolation) and RelayVSR x2 are installed by default for
+#                  every workflow selection. BUNNY needs both, so picking bunny keeps them.
 #   Always installed: ComfyUI-VideoHelperSuite (VHS_LoadVideo loads reference videos in every
-#   ref2va graph the app builds), the shared VAEs/text encoder, the fight/motion + dance
-#   LoRAs and RelayVSR x2, whatever --loras says.
+#   ref2va graph the app builds), the shared VAEs/text encoder, the Singularity v2 LoRA
+#   (minimax_h3_singularity_v2_lora_avg_rank_351_bf16, not a turbo LoRA) and the
+#   fight/motion + dance LoRAs, whatever --loras says.
 #   Diffusion model: ONE checkpoint is downloaded (they are ~20-32GiB each);
 #   non-interactive runs ALWAYS take the official one:
 #     [default]   minimax_h3_ref2va_pruned_int8_convrot.safetensors
@@ -49,13 +53,13 @@
 #     [choice 2]  minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors
 #                 (smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models): MiniMax H3 1-stage, i2v, long takes
 #     [choice 3]  Minimax-h3_Singularity_ref2va_v2_int8.safetensors
-#                 (WarmBloodAban/Minimax-h3_Singularity): BUNNY SelfLift default
+#                 (WarmBloodAban/Minimax-h3_Singularity)
 #     [choice 4]  fasth3_omniref_8step_pruned_int8_convrot.safetensors
 #                 (FastVideo/FastH3-Omni-Comfy, inside its diffusion_models/ subdir)
 #   All four are DIFFERENT weight files (hybrid ~19.5GiB, Singularity V2
 #   ~31.7GiB unpruned, FastH3 Omni ~20.7GiB), NOT aliases. The app sets the
-#   UNETLoader from the Render page checkpoint, so it must name the one you
-#   downloaded.
+#   UNETLoader from the checkpoint chosen before queueing (Story Studio Render
+#   page, DreamVerse extra.checkpoint), so it must name the one you downloaded.
 # ---
 
 set -e
@@ -85,10 +89,11 @@ normalize_workflows() {
 
 # ── LoRA selection helpers ──
 # SELECTED_LORAS is a space-separated list of keys; the LoRA downloads are gated on want_lora <key>.
-CORE_LORAS="ref2v-turbo dmad8 singularity"
+CORE_LORAS="ref2v-turbo dmad8"
 EXTRA_LORAS="flex turbo-v4 dmad4 regen-ic fl2v-turbo"
 ALL_LORAS="$CORE_LORAS $EXTRA_LORAS"
 LORAS_ARG="${LORAS:-}"
+UPSCALE_ARG="${UPSCALE:-}"
 want_lora() { case " $SELECTED_LORAS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 normalize_loras() {
     local out="" tok
@@ -98,7 +103,7 @@ normalize_loras() {
             1|used|core|min|minimal) out="$out $CORE_LORAS" ;;
             ref2v-turbo|ref2v|turbo|turbo-v0.1) out="$out ref2v-turbo" ;;
             dmad8|dmad-8|dmad8step) out="$out dmad8" ;;
-            singularity|singularity-v2) out="$out singularity" ;;
+            singularity|singularity-v2) echo "  ℹ️  Singularity v2 is not a turbo LoRA — it always downloads" >&2 ;;
             flex|pika|pika-flex) out="$out flex" ;;
             turbo-v4|turbov4|v4) out="$out turbo-v4" ;;
             dmad4|dmad-4|dmad4step) out="$out dmad4" ;;
@@ -125,6 +130,8 @@ for arg in "$@"; do
         --platform=*) PLATFORM_ARG="$(echo "${arg#--platform=}" | tr 'A-Z' 'a-z')" ;;
         --workflows=*) WORKFLOWS_ARG="${arg#--workflows=}" ;;
         --loras=*) LORAS_ARG="${arg#--loras=}" ;;
+        --no-upscale) UPSCALE_ARG=0 ;;
+        --upscale) UPSCALE_ARG=1 ;;
         --hf-token=*) export HF_TOKEN="${arg#--hf-token=}" ;;
         -h|--help)
             sed -n '/^# usage:/,/^# ---$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -212,16 +219,16 @@ fi
 # Only the picked workflows get their custom nodes and workflow-specific weights.
 if [ "$INTERACTIVE" = "1" ]; then
     echo "==> Interactive mode — choose the render workflows to provision"
-    echo "    1) bunny     BUNNY SelfLift     (default in the app)  nodes: T8 audio, selflift-Avatar, YCNodes  [default]"
+    echo "    1) bunny     BUNNY SelfLift     optional, lowers quality  nodes: T8 audio, selflift-Avatar, YCNodes"
     echo "    2) regen2k   Pika Regen 2K      nodes: T8 audio, KJNodes, Easy-Use, MMH3-UltimateUpscale, Open-H3-Regenerate, RMBG; +13GB LoRAs"
     echo "    3) flex      Pika H3 Flex       core nodes only"
-    echo "    4) standard  MiniMax H3 1-stage core nodes only"
+    echo "    4) standard  MiniMax H3 1-stage core nodes only  [default]"
     echo "    5) all"
     if [ ! -t 0 ]; then
         echo "  ⚠️  stdin is not a TTY — keeping: ${WORKFLOWS_ARG:-all}"
     else
-        read -rp "  🧩 Workflows — number(s), e.g. 1 or 1,3 [${WORKFLOWS_ARG:-1}]: " _WF_INPUT || true
-        WORKFLOWS_ARG="${_WF_INPUT:-${WORKFLOWS_ARG:-1}}"
+        read -rp "  🧩 Workflows — number(s), e.g. 4 or 3,4 [${WORKFLOWS_ARG:-4}]: " _WF_INPUT || true
+        WORKFLOWS_ARG="${_WF_INPUT:-${WORKFLOWS_ARG:-4}}"
         unset _WF_INPUT
     fi
 fi
@@ -237,7 +244,7 @@ echo "  ✅ Workflows: $SELECTED_WORKFLOWS"
 # Turbo-slot / base LoRAs only — the fight/motion + dance LoRAs always download.
 if [ "$INTERACTIVE" = "1" ]; then
     echo "==> Interactive mode — choose the LoRAs to download"
-    echo "    1) used   ref2v-turbo v0.1, DMAD 8-step, Singularity v2 (+ what the picked workflows load)  [default]"
+    echo "    1) used   ref2v-turbo v0.1, DMAD 8-step (+ what the picked workflows load)  [default]"
     echo "    2) all    every turbo-slot LoRA (adds: $EXTRA_LORAS)"
     echo "    or 1,<keys> for used + extras, e.g. 1,dmad4,turbo-v4"
     if [ ! -t 0 ]; then
@@ -250,16 +257,38 @@ if [ "$INTERACTIVE" = "1" ]; then
 fi
 SELECTED_LORAS="$(normalize_loras "${LORAS_ARG:-all}")"
 # The app's default turbo slot per workflow (web/src/server/render/workflows.ts DEFAULT_WORKFLOW_SETTINGS):
-# Pika Flex + Regen 2K load the Pika Flex adapter, MiniMax H3 1-stage loads DMAD 4-step.
+# Pika Flex + Regen 2K load the Pika Flex adapter; BUNNY and MiniMax H3 1-stage load Ref2V turbo v0.1, which "used" holds.
 _LORA_AUTO=""
 if want flex || want regen2k; then want_lora flex || _LORA_AUTO="$_LORA_AUTO flex"; fi
-if want standard; then want_lora dmad4 || _LORA_AUTO="$_LORA_AUTO dmad4"; fi
 if [ -n "$_LORA_AUTO" ]; then
     SELECTED_LORAS="$(normalize_loras "$SELECTED_LORAS $_LORA_AUTO")"
     echo "  ℹ️  Added for the picked workflows:$_LORA_AUTO"
 fi
 unset _LORA_AUTO
 echo "  ✅ LoRAs:     $SELECTED_LORAS"
+
+# ── Second stage: RIFE VFI + RelayVSR x2 ──
+# On by default for every workflow selection; --no-upscale / UPSCALE=0 skips both.
+if [ "$INTERACTIVE" = "1" ] && [ -z "$UPSCALE_ARG" ]; then
+    if [ ! -t 0 ]; then
+        echo "  ⚠️  stdin is not a TTY — keeping the second stage on"
+    else
+        read -rp "  🔼 Second stage (RIFE frame interpolation + RelayVSR x2)? [Y/n]: " _UP_INPUT || true
+        case "${_UP_INPUT:-y}" in n|N|no|NO|No|0) UPSCALE_ARG=0 ;; *) UPSCALE_ARG=1 ;; esac
+        unset _UP_INPUT
+    fi
+fi
+case "${UPSCALE_ARG:-1}" in 0|no|false|off) WANT_UPSCALE=0 ;; *) WANT_UPSCALE=1 ;; esac
+if [ "$WANT_UPSCALE" = "0" ] && want bunny; then
+    echo "  ℹ️  BUNNY SelfLift runs RIFE + RelayVSR inside its graph — keeping the second stage."
+    WANT_UPSCALE=1
+fi
+want_upscale() { [ "$WANT_UPSCALE" = "1" ]; }
+if want_upscale; then
+    echo "  ✅ Second stage: RIFE VFI + RelayVSR x2"
+else
+    echo "  ⏭️  Second stage: skipped (--no-upscale)"
+fi
 
 # ── Diffusion-model selection ──
 # Four different weights, NOT aliases, so the download is a straight choice. Only
@@ -284,9 +313,9 @@ DIFFUSION_FILE="$OFFICIAL_FILE"
 if [ "$INTERACTIVE" = "1" ]; then
     echo "==> Interactive mode — choose the diffusion model"
     echo "    1) $(basename "$OFFICIAL_FILE")"
-    echo "         official Comfy-Org ref2va pruned int8: Pika Flex / Pika Regen 2K base  [default]"
+    echo "         official Comfy-Org ref2va pruned int8: the usual base for every workflow  [default]"
     echo "    2) $HYBRID_FILE"
-    echo "         hybrid fl2va+ref2va int8, ~19.5GiB: MiniMax H3 1-stage, i2v, long takes"
+    echo "         hybrid fl2va+ref2va int8, ~19.5GiB: i2v, long takes"
     echo "    3) $SINGULARITY_FILE"
     echo "         Singularity ref2va V2 int8 (unpruned), ~31.7GiB: BUNNY SelfLift default"
     echo "    4) $(basename "$FASTH3_FILE")"
@@ -509,6 +538,9 @@ fi
 if want bunny; then
     install_node https://github.com/slmonker/selflift-Avatar
     install_node https://github.com/yichengup/ComfyUI-YCNodes-MiniMax-H3
+fi
+# Second stage: RIFE VFI (rife49.pth downloads into the node's ckpts/ on first use)
+if want_upscale; then
     install_node https://github.com/Fannovel16/ComfyUI-Frame-Interpolation
 fi
 # Pika Regen 2K: Get/SetNode + chunk-FFN (KJNodes), Easy-Use cleanup nodes, tiled upscale, Open-H3 LoRA/VAE
@@ -542,6 +574,8 @@ if want bunny; then
     grep -q "H3SigmaRefiner" "$CUSTOM_NODES_DIR/ComfyUI-YCNodes-MiniMax-H3/py/h3_sigma_refiner.py" 2>/dev/null \
         && echo "  ✅ H3SigmaRefiner present" \
         || echo "  ⚠️  ComfyUI-YCNodes-MiniMax-H3 missing H3SigmaRefiner"
+fi
+if want_upscale; then
     [ -d "$CUSTOM_NODES_DIR/ComfyUI-Frame-Interpolation" ] \
         && echo "  ✅ ComfyUI-Frame-Interpolation installed (RIFE VFI)" \
         || echo "  ⚠️  ComfyUI-Frame-Interpolation missing"
@@ -862,19 +896,16 @@ else
     echo "  ⏭️  skipped LoRA (--loras): minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors"
 fi
 
-if want_lora singularity; then
-    step "minimax_h3_singularity_v2_lora_avg_rank_351_bf16.safetensors (LoRA - Singularity v2)..."
-    hf_download "Kijai/MiniMax-H3-experimental" "loras/minimax_h3_singularity_v2_lora_avg_rank_351_bf16.safetensors" "$BASE_DIR"
-else
-    echo "  ⏭️  skipped LoRA (--loras): minimax_h3_singularity_v2_lora_avg_rank_351_bf16.safetensors"
-fi
-
 if want_lora fl2v-turbo; then
     step "minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy.safetensors (LoRA - fl2v turbo 4-step v0.1)..."
     hf_download "Kijai/MiniMax-H3_comfy" "loras/minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy.safetensors" "$BASE_DIR"
 else
     echo "  ⏭️  skipped LoRA (--loras): minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy.safetensors"
 fi
+
+# Singularity v2 LoRA: every workflow selection (not a turbo-slot LoRA)
+step "minimax_h3_singularity_v2_lora_avg_rank_351_bf16.safetensors (LoRA - Singularity v2)..."
+hf_download "Kijai/MiniMax-H3-experimental" "loras/minimax_h3_singularity_v2_lora_avg_rank_351_bf16.safetensors" "$BASE_DIR"
 
 # Fight / motion LoRAs — web/src/server/h3/lora-presets.ts
 step "Motion_Repair_V2.safetensors (LoRA - General Motion Continuity Repair V2)..."
@@ -899,12 +930,16 @@ hf_download "JOKER141/H3-Dance-LoRA_Beat-Sync-Concept-Slider" "Dance Beat-Sync S
 # Upstream name has spaces — keep it, plus a space-free alias for graphs and shell tooling.
 link_alias "$BASE_DIR/loras/Dance Beat-Sync Slider.safetensors" "$BASE_DIR/loras/Dance_Beat-Sync_Slider.safetensors"
 
-# ── RelayVSR x2 video super-resolution (Comfy-Org/RelayVSR): every workflow selection ──
-step "relayvsr_x2_lightx2v_int8_convrot.safetensors (RelayVSR x2 diffusion model, Comfy-Org/RelayVSR)..."
-hf_download "Comfy-Org/RelayVSR" "diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors" "$BASE_DIR"
+# ── RelayVSR x2 video super-resolution (Comfy-Org/RelayVSR): second stage, every workflow selection ──
+if want_upscale; then
+    step "relayvsr_x2_lightx2v_int8_convrot.safetensors (RelayVSR x2 diffusion model, Comfy-Org/RelayVSR)..."
+    hf_download "Comfy-Org/RelayVSR" "diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors" "$BASE_DIR"
 
-step "relayvsr_flash_vae_x2_fp32.safetensors (RelayVSR x2 flash VAE, Comfy-Org/RelayVSR)..."
-hf_download "Comfy-Org/RelayVSR" "vae/relayvsr_flash_vae_x2_fp32.safetensors" "$BASE_DIR"
+    step "relayvsr_flash_vae_x2_fp32.safetensors (RelayVSR x2 flash VAE, Comfy-Org/RelayVSR)..."
+    hf_download "Comfy-Org/RelayVSR" "vae/relayvsr_flash_vae_x2_fp32.safetensors" "$BASE_DIR"
+else
+    echo "  ⏭️  skipped RelayVSR x2 (--no-upscale)"
+fi
 
 # ── Latent upscaler: BUNNY SelfLift + Pika Regen 2K ──
 if want bunny || want regen2k; then
