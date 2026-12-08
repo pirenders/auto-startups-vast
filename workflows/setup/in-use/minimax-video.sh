@@ -6,7 +6,7 @@
 # description: Provisions ONLY what the Render page's workflows need (web/src/server/render/workflows.ts). Pick the workflows you will run and the script installs just their custom-node packs and workflow-specific weights; every LoRA the app can load (turbo slot + fight LoRAs) is always downloaded. On Lium: installs ComfyUI if missing, installs cloudflared, and exposes ComfyUI via a trycloudflare tunnel saved to /workspace/comfyui_url.txt.
 # size: ~75GB with all four workflows and the official base; the Regen 2K weights (~13GB LoRAs) and the Fast VAE are skipped unless that workflow is picked
 # min_vram: 24GB
-# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG, Comfyui_Minimax_h3_latent_Upscaler, h3-relay]
+# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG, Comfyui_Minimax_h3_latent_Upscaler, h3-relay, ComfyUI-CodecOPSD]
 # usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard,latent2stage|all] [--loras=used|all|<keys>] [--no-upscale] [--hf-token=hf_...]
 #   --interactive  Prompt for HF_TOKEN (hidden), platform, the workflows, the LoRAs, the
 #                  second stage and the diffusion model. Needs a TTY (tmux pane or foreground shell).
@@ -569,6 +569,23 @@ if want latent2stage; then
 fi
 # Character swap (every run): H3 Relay windows, masks and sampling memory around native SAM 3 + H3 nodes
 install_node https://github.com/akatz-ai/h3-relay
+# Upstream keeps the ComfyUI extension in a subdirectory. Install only that extension.
+CODEC_OPSD_REV="9a0e06b8d7b27ca5fa401c444006d5ace9d1fdad"
+CODEC_OPSD_DIR="$CUSTOM_NODES_DIR/ComfyUI-CodecOPSD"
+if [ ! -f "$CODEC_OPSD_DIR/nodes.py" ]; then
+    CODEC_OPSD_TMP=$(mktemp -d)
+    echo "  📥 Installing ComfyUI-CodecOPSD"
+    if curl -fsSL --retry 3 "https://codeload.github.com/Kiteretsu77/CodecOPSD/tar.gz/$CODEC_OPSD_REV" \
+        -o "$CODEC_OPSD_TMP/codecopsd.tar.gz" && \
+        tar -xzf "$CODEC_OPSD_TMP/codecopsd.tar.gz" -C "$CODEC_OPSD_TMP" "CodecOPSD-$CODEC_OPSD_REV/comfyui"; then
+        mkdir -p "$CODEC_OPSD_DIR"
+        cp -R "$CODEC_OPSD_TMP/CodecOPSD-$CODEC_OPSD_REV/comfyui/." "$CODEC_OPSD_DIR/"
+    else
+        echo "  ⚠️  ComfyUI-CodecOPSD download or extraction failed"
+    fi
+    rm -rf "$CODEC_OPSD_TMP"
+fi
+INSTALLED_NODE_DIRS="$INSTALLED_NODE_DIRS ComfyUI-CodecOPSD"
 # BUNNY SelfLift
 if want bunny; then
     install_node https://github.com/slmonker/selflift-Avatar
@@ -1017,6 +1034,14 @@ if want bunny || want regen2k || want latent2stage; then
 fi
 
 # ── Character swap (H3 Relay recipe): every workflow selection ──
+step "codecopsd_minimax_h3_ref2va.safetensors (CodecOPSD reference-pruning LoRA)..."
+hf_download "HikariDawn/CodecOPSD-H3-Ref2VA" "codecopsd_minimax_h3_ref2va.safetensors" "$BASE_DIR/loras"
+
+if [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
+    step "Official Ref2VA base for character swap (in addition to the selected diffusion model)..."
+    hf_download "$OFFICIAL_REPO" "$OFFICIAL_FILE" "$BASE_DIR"
+fi
+
 step "sam3.1_multiplex_fp16.safetensors (SAM 3.1 - person masks for character swap)..."
 hf_download "Comfy-Org/sam3.1" "checkpoints/sam3.1_multiplex_fp16.safetensors" "$BASE_DIR"
 
