@@ -638,6 +638,19 @@ fi
 
 echo "==> All downloads completed!"
 
+# ── ntfy: tell the team the server is prepped (never fails the script) ──
+NTFY_TOPIC_URL="${NTFY_TOPIC_URL:-https://ntfy.sh/pirenders_server_prep_notification}"
+notify_prep() {  # $1 = title, $2 = message, $3 = tags, $4 = optional click URL
+    [ -n "$NTFY_TOPIC_URL" ] || return 0
+    local _host; _host="$(hostname 2>/dev/null || echo unknown)"
+    local _hdr=(-H "Title: $1" -H "Tags: $3")
+    [ -n "${4:-}" ] && _hdr+=(-H "Click: $4")
+    curl -s -o /dev/null --max-time 10 "${_hdr[@]}" \
+        -d "$2
+Script: image · platform: ${PLATFORM:-unknown} · host: $_host" \
+        "$NTFY_TOPIC_URL" 2>/dev/null || true
+}
+
 # ── Restart ComfyUI ──
 echo "==> Starting / restarting ComfyUI..."
 COMFY_READY=0
@@ -680,6 +693,7 @@ elif [ -x "$LAUNCHER" ]; then
         echo "  ⚠️  ComfyUI did not answer on :${COMFY_LOCAL_PORT} — last 20 log lines:"
         tail -20 /workspace/comfyui.log 2>/dev/null || true
         echo "❌ Setup finished but ComfyUI is NOT serving on :${COMFY_LOCAL_PORT} (see log above)."
+        notify_prep "ComfyUI image server NOT serving" "Downloads completed but ComfyUI did not answer on :${COMFY_LOCAL_PORT}. Check /workspace/comfyui.log." "x"
         exit 1
     fi
 else
@@ -719,6 +733,13 @@ if [ "$PLATFORM" = "lium" ] && [ "$COMFY_READY" = "1" ]; then
     fi
 fi
 
+if [ -n "$CF_URL" ]; then
+    notify_prep "ComfyUI image server ready" "Downloads complete. ComfyUI (Cloudflare): $CF_URL" "white_check_mark" "$CF_URL"
+elif [ "$PLATFORM" = "lium" ]; then
+    notify_prep "ComfyUI image server ready - no tunnel URL" "Downloads complete but the Cloudflare URL was not captured. Check /workspace/cloudflared.log." "warning"
+else
+    notify_prep "ComfyUI image server ready" "Downloads complete. ComfyUI on :8188 (no Cloudflare tunnel on ${PLATFORM:-this platform} — use the provider's URL)." "white_check_mark"
+fi
 echo "✅ Setup complete!"
 for _wf in $SELECTED_WORKFLOWS; do
     case "$_wf" in
