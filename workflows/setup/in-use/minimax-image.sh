@@ -35,6 +35,45 @@
 # ---
 
 set -e
+set -E   # ERR trap also fires inside functions
+
+# ── ntfy: report prep start / success / failure (never fails the script itself) ──
+# Topic: https://ntfy.sh/pirenders_server_prep_notification  (NTFY_TOPIC_URL= to disable)
+NTFY_TOPIC_URL="${NTFY_TOPIC_URL-https://ntfy.sh/pirenders_server_prep_notification}"
+PREP_KIND="image"
+PREP_STAGE="Setup (before installs)"
+PREP_FAIL_REASON=""; PREP_FAIL_CMD=""; PREP_FAIL_LINE=""; PREP_FAIL_RC=""
+notify_prep() {  # $1 = title, $2 = message, $3 = tags, $4 = optional click URL
+    [ -n "$NTFY_TOPIC_URL" ] || return 0
+    local _host; _host="$(hostname 2>/dev/null || echo unknown)"
+    local _hdr=(-H "Title: $1" -H "Tags: $3")
+    [ -n "${4:-}" ] && _hdr+=(-H "Click: $4")
+    curl -s -o /dev/null --max-time 10 "${_hdr[@]}" \
+        -d "$2
+Script: $PREP_KIND · platform: ${PLATFORM:-unknown} · host: $_host" \
+        "$NTFY_TOPIC_URL" 2>/dev/null || true
+}
+# Remember the last unhandled failing command (BASH_COMMAND is unexpanded, so no secrets).
+trap 'PREP_FAIL_RC=$?; PREP_FAIL_CMD="${BASH_COMMAND:0:300}"; PREP_FAIL_LINE=$LINENO' ERR
+_prep_on_exit() {
+    local rc=$?
+    [ "$rc" = 0 ] && return 0
+    local why
+    if [ -n "$PREP_FAIL_REASON" ]; then
+        why="$PREP_FAIL_REASON"
+    elif [ "$rc" -ge 128 ]; then
+        why="Interrupted by signal $((rc - 128)) (Ctrl-C, SSH closed or killed)."
+    elif [ -n "$PREP_FAIL_CMD" ] && [ "$PREP_FAIL_RC" = "$rc" ]; then
+        why="Command failed (exit $rc) near line $PREP_FAIL_LINE: $PREP_FAIL_CMD"
+    else
+        why="Script stopped with exit code $rc."
+    fi
+    notify_prep "ComfyUI $PREP_KIND server prep FAILED" "$why
+Stage: $PREP_STAGE" "x"
+}
+trap _prep_on_exit EXIT
+# Signals skip the EXIT trap unless caught: turn them into exits (SSH closed = HUP).
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 MIN_CORE="0.46.0"
 HF_REPO="Comfy-Org/MiniMax-H3-Image"
@@ -271,12 +310,14 @@ fi
 resolve_diffusion_file
 
 echo "  ✅ Platform:        $PLATFORM"
+notify_prep "ComfyUI $PREP_KIND server prep started" "Downloads starting. You will get a ready or FAILED message when it ends (no message = pod died)." "hourglass_flowing_sand"
 echo "  ✅ Workflows:       $SELECTED_WORKFLOWS"
 echo "  ✅ Diffusion model: $(basename "$DIFFUSION_FILE")"
 echo "  ✅ Text encoder:    $TEXT_ENC_CHOICE"
 echo "  ✅ Prompt enhancer: $PE_CHOICE"
 
 # ── Phase 0: Install ComfyUI if missing, or upgrade to latest (>= v0.46.0) ──
+PREP_STAGE="Phase 0: Install ComfyUI if missing, or upgrade to latest (>= v0.46.0)"
 echo "==> Phase 0: Checking ComfyUI installation and version (minimum v$MIN_CORE)..."
 ver_ge() { [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
 
@@ -335,6 +376,7 @@ if [ "$NEED_UPGRADE" = "1" ]; then
         echo "  ⚠️  ComfyUI upgraded to $V2 (>= v$MIN_CORE), but MiniMaxH3ImageConditioning/TextGenerateV2 not found via grep — continuing."
     else
         echo "  ❌ Upgrade incomplete: ComfyUI ($V2) still lacks >= v$MIN_CORE / MiniMaxH3ImageConditioning."
+        PREP_FAIL_REASON="Upgrade incomplete: ComfyUI ($V2) still lacks >= v$MIN_CORE / MiniMaxH3ImageConditioning."
         exit 1
     fi
 else
@@ -381,12 +423,14 @@ else
 fi
 
 # ── Phase 0b: Refresh ComfyUI Python deps after install or core upgrade ──
+PREP_STAGE="Phase 0b: Refresh ComfyUI Python deps after install or core upgrade"
 if [ "${UPGRADED:-0}" = "1" ] && [ -f "$COMFYUI_DIR/requirements.txt" ]; then
     echo "==> Phase 0b: Installing ComfyUI requirements..."
     $COMFY_PIP install -q -r "$COMFYUI_DIR/requirements.txt" 2>&1 | tail -5 || true
 fi
 
 # ── Phase 0c: Install cloudflared on Lium ──
+PREP_STAGE="Phase 0c: Install cloudflared on Lium"
 if [ "$PLATFORM" = "lium" ]; then
     echo "==> Checking cloudflared (Cloudflare Quick Tunnel for Lium)..."
     if command -v cloudflared >/dev/null 2>&1; then
@@ -479,6 +523,7 @@ if [ -f "$AUTH_PROXY" ]; then
     if [ "${#COMFYUI_PASSWORD}" -lt 12 ]; then
         echo "❌ This pod has RunPod's ComfyUI password proxy, but COMFYUI_PASSWORD is not set"
         echo "   or is shorter than 12 characters. Set it in the pod's environment and re-run."
+        PREP_FAIL_REASON="This pod has RunPod's ComfyUI password proxy, but COMFYUI_PASSWORD is not set"
         exit 1
     fi
     COMFY_BIND="--listen 127.0.0.1 --port 18188"
@@ -545,9 +590,10 @@ if ! declare -f hf_download >/dev/null 2>&1; then
 fi
 
 # ── Phase 1: Model Downloads (Comfy-Org/MiniMax-H3-Image) ──
+PREP_STAGE="Phase 1: Model Downloads (Comfy-Org/MiniMax-H3-Image)"
 echo "==> Starting model downloads from $HF_REPO..."
 STEP=0
-step() { STEP=$((STEP + 1)); echo "[$STEP] $*"; }
+step() { STEP=$((STEP + 1)); PREP_STAGE="Download step [$STEP] $*"; echo "[$STEP] $*"; }
 
 # 1. Diffusion model -> models/diffusion_models/
 step "$(basename "$DIFFUSION_FILE") (Diffusion Model - $HF_REPO)..."
@@ -637,19 +683,7 @@ if want edit; then
 fi
 
 echo "==> All downloads completed!"
-
-# ── ntfy: tell the team the server is prepped (never fails the script) ──
-NTFY_TOPIC_URL="${NTFY_TOPIC_URL:-https://ntfy.sh/pirenders_server_prep_notification}"
-notify_prep() {  # $1 = title, $2 = message, $3 = tags, $4 = optional click URL
-    [ -n "$NTFY_TOPIC_URL" ] || return 0
-    local _host; _host="$(hostname 2>/dev/null || echo unknown)"
-    local _hdr=(-H "Title: $1" -H "Tags: $3")
-    [ -n "${4:-}" ] && _hdr+=(-H "Click: $4")
-    curl -s -o /dev/null --max-time 10 "${_hdr[@]}" \
-        -d "$2
-Script: image · platform: ${PLATFORM:-unknown} · host: $_host" \
-        "$NTFY_TOPIC_URL" 2>/dev/null || true
-}
+PREP_STAGE="Starting ComfyUI"
 
 # ── Restart ComfyUI ──
 echo "==> Starting / restarting ComfyUI..."
@@ -693,7 +727,7 @@ elif [ -x "$LAUNCHER" ]; then
         echo "  ⚠️  ComfyUI did not answer on :${COMFY_LOCAL_PORT} — last 20 log lines:"
         tail -20 /workspace/comfyui.log 2>/dev/null || true
         echo "❌ Setup finished but ComfyUI is NOT serving on :${COMFY_LOCAL_PORT} (see log above)."
-        notify_prep "ComfyUI image server NOT serving" "Downloads completed but ComfyUI did not answer on :${COMFY_LOCAL_PORT}. Check /workspace/comfyui.log." "x"
+        PREP_FAIL_REASON="Downloads completed but ComfyUI did not answer on :${COMFY_LOCAL_PORT}. Check /workspace/comfyui.log."
         exit 1
     fi
 else
@@ -702,6 +736,7 @@ else
 fi
 
 # ── Lium: Expose ComfyUI via Cloudflare Quick Tunnel (trycloudflare) ──
+PREP_STAGE="Cloudflare tunnel"
 CF_URL=""
 CF_URL_FILE="/workspace/comfyui_url.txt"
 if [ "$PLATFORM" = "lium" ] && [ "$COMFY_READY" = "1" ]; then
@@ -733,6 +768,7 @@ if [ "$PLATFORM" = "lium" ] && [ "$COMFY_READY" = "1" ]; then
     fi
 fi
 
+trap - EXIT   # success from here on: no failure message
 if [ -n "$CF_URL" ]; then
     notify_prep "ComfyUI image server ready" "Downloads complete. ComfyUI (Cloudflare): $CF_URL" "white_check_mark" "$CF_URL"
 elif [ "$PLATFORM" = "lium" ]; then

@@ -74,6 +74,45 @@
 # ---
 
 set -e
+set -E   # ERR trap also fires inside functions
+
+# ── ntfy: report prep start / success / failure (never fails the script itself) ──
+# Topic: https://ntfy.sh/pirenders_server_prep_notification  (NTFY_TOPIC_URL= to disable)
+NTFY_TOPIC_URL="${NTFY_TOPIC_URL-https://ntfy.sh/pirenders_server_prep_notification}"
+PREP_KIND="video"
+PREP_STAGE="Setup (before installs)"
+PREP_FAIL_REASON=""; PREP_FAIL_CMD=""; PREP_FAIL_LINE=""; PREP_FAIL_RC=""
+notify_prep() {  # $1 = title, $2 = message, $3 = tags, $4 = optional click URL
+    [ -n "$NTFY_TOPIC_URL" ] || return 0
+    local _host; _host="$(hostname 2>/dev/null || echo unknown)"
+    local _hdr=(-H "Title: $1" -H "Tags: $3")
+    [ -n "${4:-}" ] && _hdr+=(-H "Click: $4")
+    curl -s -o /dev/null --max-time 10 "${_hdr[@]}" \
+        -d "$2
+Script: $PREP_KIND · platform: ${PLATFORM:-unknown} · host: $_host" \
+        "$NTFY_TOPIC_URL" 2>/dev/null || true
+}
+# Remember the last unhandled failing command (BASH_COMMAND is unexpanded, so no secrets).
+trap 'PREP_FAIL_RC=$?; PREP_FAIL_CMD="${BASH_COMMAND:0:300}"; PREP_FAIL_LINE=$LINENO' ERR
+_prep_on_exit() {
+    local rc=$?
+    [ "$rc" = 0 ] && return 0
+    local why
+    if [ -n "$PREP_FAIL_REASON" ]; then
+        why="$PREP_FAIL_REASON"
+    elif [ "$rc" -ge 128 ]; then
+        why="Interrupted by signal $((rc - 128)) (Ctrl-C, SSH closed or killed)."
+    elif [ -n "$PREP_FAIL_CMD" ] && [ "$PREP_FAIL_RC" = "$rc" ]; then
+        why="Command failed (exit $rc) near line $PREP_FAIL_LINE: $PREP_FAIL_CMD"
+    else
+        why="Script stopped with exit code $rc."
+    fi
+    notify_prep "ComfyUI $PREP_KIND server prep FAILED" "$why
+Stage: $PREP_STAGE" "x"
+}
+trap _prep_on_exit EXIT
+# Signals skip the EXIT trap unless caught: turn them into exits (SSH closed = HUP).
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 # ── Workflow selection helpers ──
 # SELECTED_WORKFLOWS is a space-separated list; everything below is gated on want <name>.
@@ -251,6 +290,7 @@ if [ -z "${SELECTED_WORKFLOWS// /}" ]; then
     SELECTED_WORKFLOWS="$ALL_WORKFLOWS"
 fi
 echo "  ✅ Platform:  $PLATFORM"
+notify_prep "ComfyUI $PREP_KIND server prep started" "Downloads starting. You will get a ready or FAILED message when it ends (no message = pod died)." "hourglass_flowing_sand"
 echo "  ✅ Workflows: $SELECTED_WORKFLOWS"
 
 # ── LoRA selection ──
@@ -387,6 +427,7 @@ IMAGES_PATH="$COMFYUI_DIR/input"
 CUSTOM_NODES_DIR="$COMFYUI_DIR/custom_nodes"
 
 # ── Phase 0: Install ComfyUI if missing, and check core meets H3 prerequisites (>= 0.42.0) ──
+PREP_STAGE="Phase 0: Install ComfyUI if missing, and check core meets H3 prerequisites (>= 0.42.0)"
 echo "==> Phase 0: Checking ComfyUI installation and version..."
 if [ ! -d "$COMFYUI_DIR" ] || [ ! -f "$COMFYUI_DIR/main.py" ]; then
     echo "  📥 ComfyUI not installed at $COMFYUI_DIR — cloning latest ComfyUI..."
@@ -446,6 +487,7 @@ if [ "$NEED_UPGRADE" = "1" ]; then
         echo "  ✅ ComfyUI upgraded to $V2 — H3 prerequisites present"
     else
         echo "  ❌ Upgrade incomplete: H3 prerequisites STILL missing after checkout ($V2)."
+        PREP_FAIL_REASON="Upgrade incomplete: H3 prerequisites STILL missing after checkout ($V2)."
         exit 1
     fi
 else
@@ -491,6 +533,7 @@ else
 fi
 
 # ── Phase 0a: torchaudio must match the existing torch (T8 audio pack imports it) ──
+PREP_STAGE="Phase 0a: torchaudio must match the existing torch (T8 audio pack imports it)"
 # Preinstalled system torch (e.g. Lium 2.12.0+cu130) can ship without torchaudio, and a
 # same-version torchaudio wheel may not exist yet. Install the closest build <= torch with
 # --no-deps so torch itself is never replaced (T8 only uses torchaudio.functional).
@@ -509,17 +552,20 @@ if ! $COMFY_PYTHON -c "import torchaudio" >/dev/null 2>&1; then
         echo "  ✅ torchaudio $($COMFY_PYTHON -c 'import torchaudio; print(torchaudio.__version__)') installed (torch $_TV kept)"
     else
         echo "  ❌ Could not install a torchaudio compatible with torch $_TV ($_CU) — the T8 audio nodes will fail to import."
+        PREP_FAIL_REASON="Could not install a torchaudio compatible with torch $_TV ($_CU) — the T8 audio nodes will fail to import."
         exit 1
     fi
 fi
 
 # ── Phase 0b: refresh ComfyUI python deps after install or core upgrade ──
+PREP_STAGE="Phase 0b: refresh ComfyUI python deps after install or core upgrade"
 if [ "${UPGRADED:-0}" = "1" ] && [ -f "$COMFYUI_DIR/requirements.txt" ]; then
     echo "==> Phase 0b: Installing ComfyUI requirements..."
     $COMFY_PIP install -q -r "$COMFYUI_DIR/requirements.txt" 2>&1 | tail -3 || true
 fi
 
 # ── Phase 0c: Install cloudflared on Lium ──
+PREP_STAGE="Phase 0c: Install cloudflared on Lium"
 if [ "$PLATFORM" = "lium" ]; then
     echo "==> Checking cloudflared (Cloudflare Quick Tunnel for Lium)..."
     if command -v cloudflared >/dev/null 2>&1; then
@@ -536,6 +582,7 @@ if [ "$PLATFORM" = "lium" ]; then
 fi
 
 # ── Phase 1: Install only the custom node packs the selected workflows use ──
+PREP_STAGE="Phase 1: Install only the custom node packs the selected workflows use"
 echo "==> Phase 1: Installing custom node packs for: $SELECTED_WORKFLOWS"
 mkdir -p "$CUSTOM_NODES_DIR"
 
@@ -746,6 +793,7 @@ if [ -f "$AUTH_PROXY" ]; then
         echo "❌ This pod has RunPod's ComfyUI password proxy, but COMFYUI_PASSWORD is not set"
         echo "   or is shorter than 12 characters. Set it in the pod's environment"
         echo "   (Edit Pod → Environment Variables), restart the pod and run this script again."
+        PREP_FAIL_REASON="This pod has RunPod's ComfyUI password proxy, but COMFYUI_PASSWORD is not set"
         exit 1
     fi
     COMFY_BIND="--listen 127.0.0.1 --port 18188"
@@ -777,6 +825,7 @@ fi
 # ── Sol-Attn (SolAttnMiniMax): BUNNY SelfLift only ──
 if want bunny; then
 # ── Phase 1f: Sol-Attn provider check (SolAttnMiniMax) ──
+PREP_STAGE="Phase 1f: Sol-Attn provider check (SolAttnMiniMax)"
 echo "==> Verifying the Sol-Attn provider (SolAttnMiniMax)..."
 SOLATTN_SRC="$CUSTOM_NODES_DIR/comfyui-minimax-h3-audio-T8/sol_attn_minimax_v2.py"
 if grep -q "class SolAttnMiniMax" "$SOLATTN_SRC" 2>/dev/null; then
@@ -899,7 +948,7 @@ else
 fi
 
 STEP=0
-step() { STEP=$((STEP + 1)); echo "[$STEP] $*"; }
+step() { STEP=$((STEP + 1)); PREP_STAGE="Download step [$STEP] $*"; echo "[$STEP] $*"; }
 
 # ── Shared by every workflow ──
 step "minimax_h3_video_vae_fp16.safetensors (VAE - video, $VAE_REPO)..."
@@ -1115,19 +1164,7 @@ if want regen2k; then
 fi
 
 echo "==> All downloads completed!"
-
-# ── ntfy: tell the team the server is prepped (never fails the script) ──
-NTFY_TOPIC_URL="${NTFY_TOPIC_URL:-https://ntfy.sh/pirenders_server_prep_notification}"
-notify_prep() {  # $1 = title, $2 = message, $3 = tags, $4 = optional click URL
-    [ -n "$NTFY_TOPIC_URL" ] || return 0
-    local _host; _host="$(hostname 2>/dev/null || echo unknown)"
-    local _hdr=(-H "Title: $1" -H "Tags: $3")
-    [ -n "${4:-}" ] && _hdr+=(-H "Click: $4")
-    curl -s -o /dev/null --max-time 10 "${_hdr[@]}" \
-        -d "$2
-Script: video · platform: ${PLATFORM:-unknown} · host: $_host" \
-        "$NTFY_TOPIC_URL" 2>/dev/null || true
-}
+PREP_STAGE="Starting ComfyUI"
 
 # ── Restart ComfyUI ──
 echo "==> Starting / restarting ComfyUI..."
@@ -1172,7 +1209,7 @@ elif [ -x "$LAUNCHER" ]; then
         echo "  ⚠️  ComfyUI did not answer on :${COMFY_LOCAL_PORT} — last 20 log lines:"
         tail -20 /workspace/comfyui.log 2>/dev/null || true
         echo "❌ Setup finished but ComfyUI is NOT serving on :${COMFY_LOCAL_PORT} (see log above)."
-        notify_prep "ComfyUI video server NOT serving" "Downloads completed but ComfyUI did not answer on :${COMFY_LOCAL_PORT}. Check /workspace/comfyui.log." "x"
+        PREP_FAIL_REASON="Downloads completed but ComfyUI did not answer on :${COMFY_LOCAL_PORT}. Check /workspace/comfyui.log."
         exit 1
     fi
 else
@@ -1188,13 +1225,14 @@ if [ "$COMFY_READY" = "1" ]; then
         printf '      %s\n' $_FAILED
         grep -a -B1 "Cannot import" /workspace/comfyui.log | tail -10
         echo "❌ Setup finished with broken node packs (fix the error above, then restart ComfyUI)."
-        notify_prep "ComfyUI video server: node packs failed" "Downloads completed but these custom node packs failed to import: $(echo $_FAILED)" "x"
+        PREP_FAIL_REASON="Downloads completed but these custom node packs failed to import: $(echo $_FAILED)"
         exit 1
     fi
     echo "  ✅ All custom node packs imported"
 fi
 
 # ── Lium: Expose ComfyUI via Cloudflare Quick Tunnel (trycloudflare) ──
+PREP_STAGE="Cloudflare tunnel"
 CF_URL=""
 CF_URL_FILE="/workspace/comfyui_url.txt"
 if [ "$PLATFORM" = "lium" ] && [ "$COMFY_READY" = "1" ]; then
@@ -1226,6 +1264,7 @@ if [ "$PLATFORM" = "lium" ] && [ "$COMFY_READY" = "1" ]; then
     fi
 fi
 
+trap - EXIT   # success from here on: no failure message
 if [ -n "$CF_URL" ]; then
     notify_prep "ComfyUI video server ready" "Downloads complete. ComfyUI (Cloudflare): $CF_URL" "white_check_mark" "$CF_URL"
 elif [ "$PLATFORM" = "lium" ]; then
