@@ -1,13 +1,13 @@
 #!/bin/bash
 # ---
 # name: MiniMax H3 Image — T2I & Image Edit workflows
-# workflow: image_minimax_h3_image_t2i, image_minimax_h3_image_edit
+# workflow: image_minimax_h3_image_t2i, image_minimax_h3_image_edit, image_minimax_h3_image_edit_codecopsd_standard, image_minimax_h3_image_edit_codecopsd_extra
 # aliases: [minimax-h3-image, h3-image, minimax-h3-t2i, minimax-h3-edit]
-# description: Installs or upgrades ComfyUI (>= v0.46.0), provisions the models required by the MiniMax H3 Image T2I and Image Edit workflows (Comfy-Org/MiniMax-H3-Image), and on Lium exposes ComfyUI via a Cloudflare Quick Tunnel (trycloudflare) saved to /workspace/comfyui_url.txt. All nodes in both workflows are ComfyUI core nodes (no custom-node packs required).
-# size: ~57GB default (int8 UNET + int8 32B text encoder + Qwen3.5 9B prompt enhancer + fp16 VAE); ~90GB with --all-models
+# description: Installs or upgrades ComfyUI (>= v0.46.0), provisions the models required by the MiniMax H3 Image T2I and Image Edit workflows (Comfy-Org/MiniMax-H3-Image), and on Lium exposes ComfyUI via a Cloudflare Quick Tunnel (trycloudflare) saved to /workspace/comfyui_url.txt. T2I and Edit use ComfyUI core nodes only; the codecopsd workflow adds ComfyUI-CodecOPSD (reference-token pruning for Edit: CodecOPSDImageConditioning + CodecOPSDImageLoRA), its LoRA and TAEH3.
+# size: ~60GB default (int8 UNET + int8 32B text encoder + Qwen3.5 9B prompt enhancer + fp16 VAE); ~90GB with --all-models
 # min_vram: 24GB
-# nodes: []
-# usage: ./image_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=t2i,edit|all] [--diffusion=int8|w4a8|bf16] [--text-encoder=int8|nvfp4|both] [--prompt-enhancer=9b|27b|both|none] [--all-models]
+# nodes: [ComfyUI-CodecOPSD]
+# usage: ./image_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=t2i,edit,codecopsd|all] [--diffusion=int8|w4a8|bf16] [--text-encoder=int8|nvfp4|both] [--prompt-enhancer=9b|27b|both|none] [--all-models]
 #   --interactive        Prompt for HF_TOKEN (hidden), platform, workflows, diffusion quant, text encoder, and prompt enhancer.
 #                        Needs a TTY (tmux pane or foreground shell).
 #   --platform=          Force platform: lium, vast, or runpod (auto-detected by default).
@@ -16,6 +16,8 @@
 #                        Non-interactive default: all.
 #     t2i                MiniMax H3 Image Text-to-Image  (image_minimax_h3_image_t2i.json)
 #     edit               MiniMax H3 Image Edit           (image_minimax_h3_image_edit.json)
+#     codecopsd          CodecOPSD acceleration for Edit (image_minimax_h3_image_edit_codecopsd_{standard,extra}.json):
+#                        ComfyUI-CodecOPSD nodes + codecopsd_minimax_h3_image.safetensors (~2.6 GB) + taeh3 (~23 MB)
 #   --diffusion=         Diffusion model quantization from Comfy-Org/MiniMax-H3-Image (default: int8):
 #     int8               minimax_h3_image_pruned_int8_convrot.safetensors  (~21.0 GB) [default, wired in workflows]
 #     w4a8               minimax_h3_image_pruned_w4a8.safetensors          (~12.6 GB)
@@ -38,7 +40,7 @@ MIN_CORE="0.46.0"
 HF_REPO="Comfy-Org/MiniMax-H3-Image"
 
 # ── Workflow & option defaults ──
-ALL_WORKFLOWS="t2i edit"
+ALL_WORKFLOWS="t2i edit codecopsd"
 WORKFLOWS_ARG="${WORKFLOWS:-}"
 PLATFORM_ARG="${PLATFORM:-}"
 DIFFUSION_CHOICE="${DIFFUSION_CHOICE:-int8}"
@@ -53,7 +55,8 @@ normalize_workflows() {
             all) out="$ALL_WORKFLOWS" ;;
             t2i|text2img|txt2img|image_t2i) out="$out t2i" ;;
             edit|i2i|img2img|image_edit) out="$out edit" ;;
-            *) echo "  ⚠️  Unknown workflow '$tok' — ignored (use: t2i edit all)" >&2 ;;
+            codecopsd|codec|opsd|codecopsd_image) out="$out codecopsd" ;;
+            *) echo "  ⚠️  Unknown workflow '$tok' — ignored (use: t2i edit codecopsd all)" >&2 ;;
         esac
     done
     for tok in $ALL_WORKFLOWS; do
@@ -141,6 +144,9 @@ print_download_summary() {
     echo "    Workflows:       $wf_preview"
     echo "    Diffusion model: $DIFFUSION_DESC"
     echo "    Image VAE:       minimax_h3_image_vae_fp16.safetensors (~1.2 GB)"
+    case " $wf_preview " in
+        *" codecopsd "*) echo "    CodecOPSD:       ComfyUI-CodecOPSD nodes + codecopsd_minimax_h3_image.safetensors (~2.6 GB) + taeh3.safetensors (~23 MB)" ;;
+    esac
     case "$TEXT_ENC_CHOICE" in
         int8)  echo "    Text encoder:    qwen3vl_32b_minimax_h3_int8_convrot.safetensors (~27.1 GB)" ;;
         nvfp4) echo "    Text encoder:    qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors (~15.7 GB)" ;;
@@ -202,6 +208,7 @@ if [ "$INTERACTIVE" = "1" ]; then
             echo "==> Choose workflows to provision"
             echo "    t2i   MiniMax H3 Image Text-to-Image  (image_minimax_h3_image_t2i.json)"
             echo "    edit  MiniMax H3 Image Edit           (image_minimax_h3_image_edit.json)"
+            echo "    codecopsd  CodecOPSD reference acceleration for Edit (nodes + LoRA ~2.6 GB + TAEH3)"
             read -rp "  🧩 Workflows (comma-separated, or 'all') [${WORKFLOWS_ARG:-all}]: " _WF_INPUT || true
             [ -n "${_WF_INPUT:-}" ] && WORKFLOWS_ARG="$_WF_INPUT"
             unset _WF_INPUT
@@ -407,6 +414,39 @@ if [ -r /proc/cpuinfo ] && ! grep -qw avx2 /proc/cpuinfo; then
     fi
 fi
 
+# ── ComfyUI-CodecOPSD (reference-token pruning for Edit) ──
+# Same pinned commit as minimax-video.sh (9a0e06b = "ComfyUI H3 Image support"). Upstream keeps the extension in
+# comfyui/; install only that folder. Its requirements add the codecopsd-codec wheel and imageio-ffmpeg 0.7.0.
+if want codecopsd; then
+    echo "==> Installing ComfyUI-CodecOPSD (H3 Image acceleration)..."
+    CODEC_OPSD_REV="9a0e06b8d7b27ca5fa401c444006d5ace9d1fdad"
+    CODEC_OPSD_DIR="$CUSTOM_NODES_DIR/ComfyUI-CodecOPSD"
+    mkdir -p "$CUSTOM_NODES_DIR"
+    if [ ! -f "$CODEC_OPSD_DIR/image_nodes.py" ]; then
+        CODEC_OPSD_TMP=$(mktemp -d)
+        echo "  📥 Downloading CodecOPSD @ ${CODEC_OPSD_REV:0:7}"
+        if curl -fsSL --retry 3 "https://codeload.github.com/Kiteretsu77/CodecOPSD/tar.gz/$CODEC_OPSD_REV" \
+            -o "$CODEC_OPSD_TMP/codecopsd.tar.gz" && \
+            tar -xzf "$CODEC_OPSD_TMP/codecopsd.tar.gz" -C "$CODEC_OPSD_TMP" "CodecOPSD-$CODEC_OPSD_REV/comfyui"; then
+            rm -rf "$CODEC_OPSD_DIR"
+            mkdir -p "$CODEC_OPSD_DIR"
+            cp -R "$CODEC_OPSD_TMP/CodecOPSD-$CODEC_OPSD_REV/comfyui/." "$CODEC_OPSD_DIR/"
+        else
+            echo "  ⚠️  ComfyUI-CodecOPSD download or extraction failed"
+        fi
+        rm -rf "$CODEC_OPSD_TMP"
+    else
+        echo "  ✅ ComfyUI-CodecOPSD already installed (image nodes present)"
+    fi
+    if [ -f "$CODEC_OPSD_DIR/requirements.txt" ]; then
+        echo "  Installing ComfyUI-CodecOPSD deps..."
+        $COMFY_PIP install -q -r "$CODEC_OPSD_DIR/requirements.txt" 2>&1 | tail -5 || true
+    fi
+    grep -q "CodecOPSDImageConditioning" "$CODEC_OPSD_DIR/image_nodes.py" 2>/dev/null \
+        && echo "  ✅ CodecOPSDImageConditioning + CodecOPSDImageLoRA present" \
+        || echo "  ⚠️  ComfyUI-CodecOPSD is missing its image nodes"
+fi
+
 # ── ComfyUI launch flags for H3 Image on 24GB+ ──
 H3_FLAGS="--lowvram --disable-pinned-memory"
 if ( cd "$COMFYUI_DIR" && "$COMFY_PYTHON" main.py --help 2>&1 ) | grep -q -- "--disable-comfy-compiler"; then
@@ -469,7 +509,7 @@ fi
 
 # ── Create model & input directories ──
 echo "==> Creating model and input directories..."
-mkdir -p "$BASE_DIR"/{diffusion_models,text_encoders,vae}
+mkdir -p "$BASE_DIR"/{diffusion_models,text_encoders,vae,loras,vae_approx}
 mkdir -p "$IMAGES_PATH"
 
 # ── Load shared HF download helper (with built-in fallback) ──
@@ -569,7 +609,21 @@ case "$PE_CHOICE" in
         ;;
 esac
 
-# 5. Sample input image for the Image Edit workflow -> /workspace/ComfyUI/input/
+# 5. CodecOPSD: the reference-token LoRA -> models/loras/, TAEH3 (Extra Acceleration reference encode) -> models/vae_approx/
+if want codecopsd; then
+    step "codecopsd_minimax_h3_image.safetensors (CodecOPSD Image LoRA - HikariDawn/CodecOPSD-H3-Image)..."
+    hf_download "HikariDawn/CodecOPSD-H3-Image" "codecopsd_minimax_h3_image.safetensors" "$BASE_DIR/loras"
+    TAEH3="$BASE_DIR/vae_approx/taeh3.safetensors"
+    if [ -s "$TAEH3" ]; then
+        echo "  ✅ already present: $TAEH3"
+    else
+        step "taeh3.safetensors (TAEH3 reference encoder - madebyollin/taehv)..."
+        curl -fL --retry 3 -o "$TAEH3" "https://github.com/madebyollin/taehv/raw/main/safetensors/taeh3.safetensors" \
+            || echo "  ⚠️  TAEH3 download failed — Extra accelerated mode will not run (Standard still works)"
+    fi
+fi
+
+# 6. Sample input image for the Image Edit workflow -> /workspace/ComfyUI/input/
 if want edit; then
     SAMPLE_IMG="$IMAGES_PATH/vintage_yellow_taxi.png"
     if [ ! -s "$SAMPLE_IMG" ]; then
@@ -670,6 +724,7 @@ for _wf in $SELECTED_WORKFLOWS; do
     case "$_wf" in
         t2i)  echo "👉 Workflow: workflows/image-workflows/image_minimax_h3_image_t2i.json" ;;
         edit) echo "👉 Workflow: workflows/image-workflows/image_minimax_h3_image_edit.json" ;;
+        codecopsd) echo "👉 Workflows: workflows/image-workflows/image_minimax_h3_image_edit_codecopsd_{standard,extra}.json (Studio: Image settings → CodecOPSD)" ;;
     esac
 done
 echo "👉 Diffusion model on disk: $BASE_DIR/$DIFFUSION_FILE"
