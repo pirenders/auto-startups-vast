@@ -54,8 +54,9 @@
 #   ref2va graph the app builds), the shared VAEs/text encoder, the Singularity v2 LoRA
 #   (minimax_h3_singularity_v2_lora_avg_rank_351_bf16, not a turbo LoRA) and the
 #   fight/motion + dance LoRAs, whatever --loras says.
-#   PDD Acc 8-step (every workflow selection): the Render page's PDD toggle (2-stage latent upscale and
-#   MiniMax H3 1-stage) — Jalen-Brunson/ComfyUI-MiniMax-H3-PDD-Acc pinned to a reviewed commit, plus
+#   PDD Acc 8-step (every workflow selection): the Render page's "PDD 2-stage (Jalen-Brunson)" workflow
+#   (minimax-h3-pdd-acc-2stage-latent-upscale.json: core nodes + this pack only, nothing else to pick) and the
+#   PDD speed-up of 2-stage latent upscale and MiniMax H3 1-stage — Jalen-Brunson/ComfyUI-MiniMax-H3-PDD-Acc pinned to a reviewed commit, plus
 #   minimax_h3_ref2va_pdd_acc_8step_comfyui.safetensors (~1.7GB, aptech0081/MiniMax-H3-PDD-ComfyUI) in
 #   models/pdd_acc/. The pack rebases the PDD adaln onto pruned bases (official ref2va pruned int8).
 #   Diffusion model: ONE checkpoint is downloaded (they are ~20-32GiB each);
