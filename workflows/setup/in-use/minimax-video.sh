@@ -315,8 +315,9 @@ fi
 SELECTED_LORAS="$(normalize_loras "${LORAS_ARG:-all}")"
 # The app's default turbo slot per workflow (web/src/server/render/workflows.ts DEFAULT_WORKFLOW_SETTINGS):
 # Pika Flex + Regen 2K load the Pika Flex adapter; BUNNY and MiniMax H3 1-stage load Ref2V turbo v0.1, which "used" holds.
+# 2-stage latent upscale and MiniMax H3 1-stage offer "Pika Flex 6-step" as their speed-up, so they get the adapter too.
 _LORA_AUTO=""
-if want flex || want regen2k; then want_lora flex || _LORA_AUTO="$_LORA_AUTO flex"; fi
+if want flex || want regen2k || want latent2stage || want standard; then want_lora flex || _LORA_AUTO="$_LORA_AUTO flex"; fi
 if [ -n "$_LORA_AUTO" ]; then
     SELECTED_LORAS="$(normalize_loras "$SELECTED_LORAS $_LORA_AUTO")"
     echo "  ℹ️  Added for the picked workflows:$_LORA_AUTO"
