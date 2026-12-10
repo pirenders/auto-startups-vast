@@ -6,7 +6,7 @@
 # description: Provisions ONLY what the Render page's workflows need (web/src/server/render/workflows.ts). Pick the workflows you will run and the script installs just their custom-node packs and workflow-specific weights; every LoRA the app can load (turbo slot + fight LoRAs) is always downloaded. On Lium: installs ComfyUI if missing, installs cloudflared, and exposes ComfyUI via a trycloudflare tunnel saved to /workspace/comfyui_url.txt.
 # size: ~75GB with all four workflows and the official base; the Regen 2K weights (~13GB LoRAs) and the Fast VAE are skipped unless that workflow is picked
 # min_vram: 24GB
-# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG, Comfyui_Minimax_h3_latent_Upscaler, h3-relay, ComfyUI-CodecOPSD]
+# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG, Comfyui_Minimax_h3_latent_Upscaler, h3-relay, ComfyUI-CodecOPSD, ComfyUI-MiniMax-H3-PDD-Acc]
 # usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard,latent2stage|all] [--loras=used|all|<keys>] [--no-upscale] [--hf-token=hf_...]
 #   --interactive  Prompt for HF_TOKEN (hidden), platform, the workflows, the LoRAs, the
 #                  second stage and the diffusion model. Needs a TTY (tmux pane or foreground shell).
@@ -54,6 +54,10 @@
 #   ref2va graph the app builds), the shared VAEs/text encoder, the Singularity v2 LoRA
 #   (minimax_h3_singularity_v2_lora_avg_rank_351_bf16, not a turbo LoRA) and the
 #   fight/motion + dance LoRAs, whatever --loras says.
+#   PDD Acc 8-step (every workflow selection): the Render page's PDD toggle (2-stage latent upscale and
+#   MiniMax H3 1-stage) — Jalen-Brunson/ComfyUI-MiniMax-H3-PDD-Acc pinned to a reviewed commit, plus
+#   minimax_h3_ref2va_pdd_acc_8step_comfyui.safetensors (~1.7GB, aptech0081/MiniMax-H3-PDD-ComfyUI) in
+#   models/pdd_acc/. The pack rebases the PDD adaln onto pruned bases (official ref2va pruned int8).
 #   Diffusion model: ONE checkpoint is downloaded (they are ~20-32GiB each);
 #   non-interactive runs ALWAYS take the official one:
 #     [default]   minimax_h3_ref2va_pruned_int8_convrot.safetensors
@@ -633,6 +637,26 @@ if [ ! -f "$CODEC_OPSD_DIR/nodes.py" ]; then
     rm -rf "$CODEC_OPSD_TMP"
 fi
 INSTALLED_NODE_DIRS="$INSTALLED_NODE_DIRS ComfyUI-CodecOPSD"
+# PDD Acc 8-step (every run): MiniMaxH3PDDAccApply / MiniMaxH3PDDAccScheduler for the Render page's PDD toggle.
+# Pinned: the node patches final_layer and the sampler wrapper, so only a reviewed revision is installed.
+PDD_ACC_REV="311a65dd53832d8a5f8177a9d5fb923c09e35a90"
+PDD_ACC_DIR="$CUSTOM_NODES_DIR/ComfyUI-MiniMax-H3-PDD-Acc"
+if [ ! -f "$PDD_ACC_DIR/.rev-$PDD_ACC_REV" ]; then
+    PDD_ACC_TMP=$(mktemp -d)
+    echo "  📥 Installing ComfyUI-MiniMax-H3-PDD-Acc @ ${PDD_ACC_REV:0:7}"
+    if curl -fsSL --retry 3 "https://codeload.github.com/Jalen-Brunson/ComfyUI-MiniMax-H3-PDD-Acc/tar.gz/$PDD_ACC_REV" \
+        -o "$PDD_ACC_TMP/pdd.tar.gz" && tar -xzf "$PDD_ACC_TMP/pdd.tar.gz" -C "$PDD_ACC_TMP"; then
+        rm -rf "$PDD_ACC_DIR"
+        mv "$PDD_ACC_TMP/ComfyUI-MiniMax-H3-PDD-Acc-$PDD_ACC_REV" "$PDD_ACC_DIR"
+        touch "$PDD_ACC_DIR/.rev-$PDD_ACC_REV"
+    else
+        echo "  ⚠️  ComfyUI-MiniMax-H3-PDD-Acc download failed (non-fatal: only the PDD toggle needs it)"
+    fi
+    rm -rf "$PDD_ACC_TMP"
+else
+    echo "  ✅ ComfyUI-MiniMax-H3-PDD-Acc already installed"
+fi
+INSTALLED_NODE_DIRS="$INSTALLED_NODE_DIRS ComfyUI-MiniMax-H3-PDD-Acc"
 # BUNNY SelfLift
 if want bunny; then
     install_node https://github.com/slmonker/selflift-Avatar
@@ -1024,6 +1048,11 @@ if want_lora fl2v-turbo; then
 else
     echo "  ⏭️  skipped LoRA (--loras): minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy.safetensors"
 fi
+
+# PDD Acc 8-step Ref2VA (every workflow selection): read by MiniMaxH3PDDAccApply from models/pdd_acc/, not loras/
+step "minimax_h3_ref2va_pdd_acc_8step_comfyui.safetensors (PDD Acc 8-step Ref2VA, ~1.7GB)..."
+mkdir -p "$BASE_DIR/pdd_acc"
+hf_download "aptech0081/MiniMax-H3-PDD-ComfyUI" "minimax_h3_ref2va_pdd_acc_8step_comfyui.safetensors" "$BASE_DIR/pdd_acc"
 
 # Singularity v2 LoRA: every workflow selection (not a turbo-slot LoRA)
 step "minimax_h3_singularity_v2_lora_avg_rank_351_bf16.safetensors (LoRA - Singularity v2)..."
