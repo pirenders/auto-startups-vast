@@ -6,7 +6,7 @@
 # description: Provisions ONLY what the Render page's workflows need (web/src/server/render/workflows.ts). Pick the workflows you will run and the script installs just their custom-node packs and workflow-specific weights; every LoRA the app can load (turbo slot + fight LoRAs) is always downloaded. On Lium: installs ComfyUI if missing, installs cloudflared, and exposes ComfyUI via a trycloudflare tunnel saved to /workspace/comfyui_url.txt.
 # size: ~75GB with all four workflows and the official base; the Regen 2K weights (~13GB LoRAs) and the Fast VAE are skipped unless that workflow is picked
 # min_vram: 24GB
-# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG, Comfyui_Minimax_h3_latent_Upscaler, h3-relay, ComfyUI-CodecOPSD, ComfyUI-MiniMax-H3-PDD-Acc]
+# nodes: [comfyui-minimax-h3-audio-T8, selflift-Avatar, ComfyUI-YCNodes-MiniMax-H3, ComfyUI-KJNodes, ComfyUI-VideoHelperSuite, ComfyUI-Easy-Use, Comfyui-MMH3-UltimateUpscale, ComfyUI-Open-H3-Regenerate, ComfyUI-RMBG, Comfyui_Minimax_h3_latent_Upscaler, h3-relay, ComfyUI-CodecOPSD, ComfyUI-MiniMax-H3-PDD-Acc, ComfyUI-H3-Motion-Context]
 # usage: ./video_script.sh [--interactive] [--platform=lium|vast|runpod] [--workflows=bunny,regen2k,flex,standard,latent2stage|all] [--loras=used|all|<keys>] [--no-upscale] [--hf-token=hf_...]
 #   --interactive  Prompt for HF_TOKEN (hidden), platform, the workflows, the LoRAs, the
 #                  second stage and the diffusion model. Needs a TTY (tmux pane or foreground shell).
@@ -679,6 +679,9 @@ if want regen2k; then
 fi
 # VHS_LoadVideo: every ref2va graph the app builds loads reference videos through it (VHS_VideoCombine in the Regen 2K JSON)
 install_node https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite
+# H3 Motion Context: motion_context clips carry the previous take's last frames + sound across the cut
+# (web/src/server/comfy/graph.ts withMotionContext). No weights, no Python deps; needs ComfyUI >= 0.34.0 (MIN_CORE covers it).
+install_node https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context
 
 # ── Install node dependencies ──
 echo "==> Installing node dependencies..."
