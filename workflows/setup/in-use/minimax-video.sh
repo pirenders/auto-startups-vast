@@ -41,11 +41,11 @@
 #                 flex/regen2k -> flex (Pika adapter)
 #     all       every LoRA below
 #     <keys>    "used" plus extra keys, comma-separated, e.g. used,dmad4,turbo-v4
-#               extras: flex, turbo-v4, dmad4, regen-ic, fl2v-turbo
+#               extras: flex, turbo-v4, dmad4, fl2v-turbo
 #   --no-upscale   Skip the second stage (or env UPSCALE=0): RIFE frame interpolation
 #                  (ComfyUI-Frame-Interpolation) and RelayVSR x2 are installed by default for
 #                  every workflow selection. BUNNY needs both, so picking bunny keeps them.
-#   Character swap (every run): the H3 Relay node pack (akatz-ai/h3-relay, needs ffmpeg on PATH),
+#   Character swap (optional, --swap / --no-swap, default off): the H3 Relay node pack (akatz-ai/h3-relay, needs ffmpeg on PATH),
 #   SAM 3.1 (checkpoints/sam3.1_multiplex_fp16), FL2V turbo 8-step v1.0 768p and the
 #   Character Swap V1.5 LoRA (h3_character_swap_v1.5) for H3-Character-Swap-Relay-V2, plus the V1 LoRA
 #   (h3_character_swap_pro4500_1000) for the single-pass "H3 Character Swap v1 Ref2VA" workflow.
@@ -53,7 +53,7 @@
 #   Always installed: ComfyUI-VideoHelperSuite (VHS_LoadVideo loads reference videos in every
 #   ref2va graph the app builds), the shared VAEs/text encoder, the Singularity v2 LoRA
 #   (minimax_h3_singularity_v2_lora_avg_rank_351_bf16, not a turbo LoRA) and the
-#   fight/motion + dance LoRAs, whatever --loras says.
+#   Realism People, fight/motion and dance LoRAs, whatever --loras says.
 #   PDD Acc 8-step (every workflow selection): the Render page's "PDD 2-stage (Jalen-Brunson)" workflow
 #   (minimax-h3-pdd-acc-2stage-latent-upscale.json: core nodes + this pack only, nothing else to pick) and the
 #   PDD speed-up of 2-stage latent upscale and MiniMax H3 1-stage — Jalen-Brunson/ComfyUI-MiniMax-H3-PDD-Acc pinned to a reviewed commit, plus
@@ -66,14 +66,14 @@
 #                 Pika Flex's base; Pika Regen 2K needs it too (its 1025x8 adaln_t_table).
 #     [choice 2]  minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors
 #                 (smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models): MiniMax H3 1-stage, i2v, long takes
-#     [choice 3]  Minimax-h3_Singularity_ref2va_v2_int8.safetensors
-#                 (WarmBloodAban/Minimax-h3_Singularity)
+#     [choice 3]  Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors
+#                 (DataifyResearch/Minimax-h3_Singularity_V3)
 #     [choice 4]  fasth3_omniref_8step_pruned_int8_convrot.safetensors
 #                 (FastVideo/FastH3-Omni-Comfy, inside its diffusion_models/ subdir)
 #     [choice 5]  Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors
 #                 (WarmBloodAban/Minimax-h3_Singularity): the 2-stage latent-upscale JSON's base
-#   All four are DIFFERENT weight files (hybrid ~19.5GiB, Singularity V2
-#   ~31.7GiB unpruned, FastH3 Omni ~20.7GiB), NOT aliases. The app sets the
+#   All five are DIFFERENT weight files (hybrid ~19.5GiB, Singularity V3 pruned,
+#   FastH3 Omni ~20.7GiB), NOT aliases. The app sets the
 #   UNETLoader from the checkpoint chosen before queueing (Story Studio Render
 #   page, DreamVerse extra.checkpoint), so it must name the one you downloaded.
 # ---
@@ -146,9 +146,10 @@ normalize_workflows() {
 # ── LoRA selection helpers ──
 # SELECTED_LORAS is a space-separated list of keys; the LoRA downloads are gated on want_lora <key>.
 CORE_LORAS="ref2v-turbo dmad8"
-EXTRA_LORAS="flex turbo-v4 dmad4 regen-ic fl2v-turbo"
+EXTRA_LORAS="flex turbo-v4 dmad4 fl2v-turbo"
 ALL_LORAS="$CORE_LORAS $EXTRA_LORAS"
 LORAS_ARG="${LORAS:-}"
+SWAP_ARG="${SWAP:-}"
 UPSCALE_ARG="${UPSCALE:-}"
 want_lora() { case " $SELECTED_LORAS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 normalize_loras() {
@@ -163,7 +164,6 @@ normalize_loras() {
             flex|pika|pika-flex) out="$out flex" ;;
             turbo-v4|turbov4|v4) out="$out turbo-v4" ;;
             dmad4|dmad-4|dmad4step) out="$out dmad4" ;;
-            regen-ic|regen|ic|open-regenerate) out="$out regen-ic" ;;
             fl2v-turbo|fl2v) out="$out fl2v-turbo" ;;
             *) echo "  ⚠️  Unknown LoRA key '$tok' — ignored (use: used all $EXTRA_LORAS)" >&2 ;;
         esac
@@ -186,6 +186,8 @@ for arg in "$@"; do
         --platform=*) PLATFORM_ARG="$(echo "${arg#--platform=}" | tr 'A-Z' 'a-z')" ;;
         --workflows=*) WORKFLOWS_ARG="${arg#--workflows=}" ;;
         --loras=*) LORAS_ARG="${arg#--loras=}" ;;
+        --swap) SWAP_ARG=1 ;;
+        --no-swap) SWAP_ARG=0 ;;
         --no-upscale) UPSCALE_ARG=0 ;;
         --upscale) UPSCALE_ARG=1 ;;
         --hf-token=*) export HF_TOKEN="${arg#--hf-token=}" ;;
@@ -299,7 +301,7 @@ notify_prep "ComfyUI $PREP_KIND server prep started" "Downloads starting. You wi
 echo "  ✅ Workflows: $SELECTED_WORKFLOWS"
 
 # ── LoRA selection ──
-# Turbo-slot / base LoRAs only — the fight/motion + dance LoRAs always download.
+# Turbo-slot / base LoRAs only — the Realism People, fight/motion and dance LoRAs always download.
 if [ "$INTERACTIVE" = "1" ]; then
     echo "==> Interactive mode — choose the LoRAs to download"
     echo "    1) used   ref2v-turbo v0.1, DMAD 8-step (+ what the picked workflows load)  [default]"
@@ -349,8 +351,17 @@ else
     echo "  ⏭️  Second stage: skipped (--no-upscale)"
 fi
 
+# Character swap weights are independent of the shared CodecOPSD adapter.
+if [ "$INTERACTIVE" = 1 ] && [ -t 0 ] && [ -z "$SWAP_ARG" ]; then
+    read -rp "  Download character swap models (SAM, FL2V turbo, swap LoRAs and official base)? [y/N]: " SWAP_ARG || true
+fi
+case "$SWAP_ARG" in
+    y|Y|yes|Yes|YES|1|true|on) WANT_SWAP=1 ;;
+    *) WANT_SWAP=0 ;;
+esac
+
 # ── Diffusion-model selection ──
-# Four different weights, NOT aliases, so the download is a straight choice. Only
+# Five different weights, NOT aliases, so the download is a straight choice. Only
 # the chosen one is downloaded — a second ~20-32GiB checkpoint fills the disk.
 # Non-interactive runs always take the official Comfy-Org ref2va UNET. It (and
 # FastH3) ships inside the repo's diffusion_models/ subdir, so step [5] points the
@@ -359,8 +370,8 @@ OFFICIAL_REPO="Comfy-Org/MiniMax-H3"
 OFFICIAL_FILE="diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 HYBRID_REPO="smhfacct/Minimax-H3-fl2va-ref2va-hybrid-models"
 HYBRID_FILE="minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"
-SINGULARITY_REPO="WarmBloodAban/Minimax-h3_Singularity"
-SINGULARITY_FILE="Minimax-h3_Singularity_ref2va_v2_int8.safetensors"
+SINGULARITY_REPO="DataifyResearch/Minimax-h3_Singularity_V3"
+SINGULARITY_FILE="Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors"
 SINGULARITY13_FILE="Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors"
 # FastH3 Omni's card pins its own vae/ and text_encoders/ copies, so the VAE and
 # text-encoder steps source them from this repo when choice 4 is picked
@@ -377,7 +388,7 @@ if [ "$INTERACTIVE" = "1" ]; then
     echo "    2) $HYBRID_FILE"
     echo "         hybrid fl2va+ref2va int8, ~19.5GiB: i2v, long takes"
     echo "    3) $SINGULARITY_FILE"
-    echo "         Singularity ref2va V2 int8 (unpruned), ~31.7GiB: BUNNY SelfLift default"
+    echo "         Singularity ref2va V3 pruned int8"
     echo "    5) $SINGULARITY13_FILE"
     echo "         Singularity ref2va Pruned v1.3 int8: the 2-stage latent-upscale JSON's base"
     echo "    4) $(basename "$FASTH3_FILE")"
@@ -400,7 +411,7 @@ if [ "$INTERACTIVE" = "1" ]; then
                 DIFFUSION_FILE="$FASTH3_FILE"
                 ;;
             5|singularity13|v1.3|pruned13)
-                DIFFUSION_REPO="$SINGULARITY_REPO"
+                DIFFUSION_REPO="WarmBloodAban/Minimax-h3_Singularity"
                 DIFFUSION_FILE="$SINGULARITY13_FILE"
                 ;;
             1|official|Official|"") ;;
@@ -420,7 +431,7 @@ if want latent2stage && [ "$DIFFUSION_FILE" != "$SINGULARITY13_FILE" ]; then
     echo "  ℹ️  The 2-stage latent-upscale JSON loads $SINGULARITY13_FILE; pick the downloaded"
     echo "      $(basename "$DIFFUSION_FILE") on the Render page (or choose 5 to fetch v1.3)."
 fi
-if [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
+if [ "$WANT_SWAP" = 1 ] && [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
     echo "  ℹ️  Character swap is tested on the official ref2va base; this run fetches $(basename "$DIFFUSION_FILE")."
 fi
 if want regen2k && [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
@@ -620,8 +631,10 @@ if want latent2stage; then
     install_node https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler
     install_node https://github.com/kijai/ComfyUI-KJNodes
 fi
-# Character swap (every run): H3 Relay windows, masks and sampling memory around native SAM 3 + H3 nodes
-install_node https://github.com/akatz-ai/h3-relay
+# Character swap (optional, --swap / --no-swap, default off): H3 Relay windows, masks and sampling memory around native SAM 3 + H3 nodes
+if [ "$WANT_SWAP" = 1 ]; then
+    install_node https://github.com/akatz-ai/h3-relay
+fi
 # Upstream keeps the ComfyUI extension in a subdirectory. Install only that extension.
 CODEC_OPSD_REV="9a0e06b8d7b27ca5fa401c444006d5ace9d1fdad"
 CODEC_OPSD_DIR="$CUSTOM_NODES_DIR/ComfyUI-CodecOPSD"
@@ -716,17 +729,19 @@ if want latent2stage; then
         && echo "  ✅ MiniMaxH3DualClockSamplerT8 present" \
         || echo "  ⚠️  comfyui-minimax-h3-audio-T8 missing MiniMaxH3DualClockSamplerT8 (git pull the pack)"
 fi
-grep -rq "H3RelayPrepareSource" "$CUSTOM_NODES_DIR/h3-relay" 2>/dev/null \
-    && echo "  ✅ h3-relay installed (character swap)" \
-    || echo "  ⚠️  h3-relay missing H3RelayPrepareSource — character swap will not run"
-# H3 Relay reads and writes media with ffmpeg/ffprobe on PATH
-if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-    echo "  📥 ffmpeg missing — installing (H3 Relay needs ffmpeg + ffprobe)"
-    if command -v apt-get >/dev/null 2>&1; then
-        (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg) >/dev/null 2>&1 \
-            || echo "  ⚠️  apt-get could not install ffmpeg — install it before running character swap"
-    else
-        echo "  ⚠️  no apt-get — install ffmpeg before running character swap"
+if [ "$WANT_SWAP" = 1 ]; then
+    grep -rq "H3RelayPrepareSource" "$CUSTOM_NODES_DIR/h3-relay" 2>/dev/null \
+        && echo "  ✅ h3-relay installed (character swap)" \
+        || echo "  ⚠️  h3-relay missing H3RelayPrepareSource — character swap will not run"
+    # H3 Relay reads and writes media with ffmpeg/ffprobe on PATH
+    if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+        echo "  📥 ffmpeg missing — installing (H3 Relay needs ffmpeg + ffprobe)"
+        if command -v apt-get >/dev/null 2>&1; then
+            (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg) >/dev/null 2>&1 \
+                || echo "  ⚠️  apt-get could not install ffmpeg — install it before running character swap"
+        else
+            echo "  ⚠️  no apt-get — install ffmpeg before running character swap"
+        fi
     fi
 fi
 if want regen2k; then
@@ -1040,13 +1055,6 @@ else
     echo "  ⏭️  skipped LoRA (--loras): minimax_h3_DMAD_8step_full_lora_avg_rank_58_bf16.safetensors"
 fi
 
-if want_lora regen-ic; then
-    step "minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors (LoRA - Open Regenerate 2K IC upscaler)..."
-    hf_download "Kijai/MiniMax-H3-experimental" "loras/minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors" "$BASE_DIR"
-else
-    echo "  ⏭️  skipped LoRA (--loras): minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors"
-fi
-
 if want_lora fl2v-turbo; then
     step "minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy.safetensors (LoRA - fl2v turbo 4-step v0.1)..."
     hf_download "Kijai/MiniMax-H3_comfy" "loras/minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy.safetensors" "$BASE_DIR"
@@ -1058,6 +1066,9 @@ fi
 step "minimax_h3_ref2va_pdd_acc_8step_comfyui.safetensors (PDD Acc 8-step Ref2VA, ~1.7GB)..."
 mkdir -p "$BASE_DIR/pdd_acc"
 hf_download "aptech0081/MiniMax-H3-PDD-ComfyUI" "minimax_h3_ref2va_pdd_acc_8step_comfyui.safetensors" "$BASE_DIR/pdd_acc"
+
+step "h3-realism-people-t2v-i2v-r2v.safetensors (Realism People, all workflows)..."
+hf_download "fal/MiniMax-H3-Realism-People-LoRA" "h3-realism-people-t2v-i2v-r2v.safetensors" "$BASE_DIR/loras"
 
 # Singularity v2 LoRA: every workflow selection (not a turbo-slot LoRA)
 step "minimax_h3_singularity_v2_lora_avg_rank_351_bf16.safetensors (LoRA - Singularity v2)..."
@@ -1116,26 +1127,29 @@ if want bunny || want regen2k || want latent2stage; then
     link_alias "$TGT" "$BASE_DIR/latent_upscale_models/minimax_h3_latent_upscaler_3d_fp16_V2.safetensors"
 fi
 
-# ── Character swap (H3 Relay recipe): every workflow selection ──
 step "codecopsd_minimax_h3_ref2va.safetensors (CodecOPSD reference-pruning LoRA)..."
 hf_download "HikariDawn/CodecOPSD-H3-Ref2VA" "codecopsd_minimax_h3_ref2va.safetensors" "$BASE_DIR/loras"
 
-if [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
-    step "Official Ref2VA base for character swap (in addition to the selected diffusion model)..."
-    hf_download "$OFFICIAL_REPO" "$OFFICIAL_FILE" "$BASE_DIR"
+if [ "$WANT_SWAP" = 1 ]; then
+    if [ "$DIFFUSION_FILE" != "$OFFICIAL_FILE" ]; then
+        step "Official Ref2VA base for character swap (in addition to the selected diffusion model)..."
+        hf_download "$OFFICIAL_REPO" "$OFFICIAL_FILE" "$BASE_DIR"
+    fi
+
+    step "sam3.1_multiplex_fp16.safetensors (SAM 3.1 - person masks for character swap)..."
+    hf_download "Comfy-Org/sam3.1" "checkpoints/sam3.1_multiplex_fp16.safetensors" "$BASE_DIR"
+
+    step "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors (LoRA - FL2V turbo 8-step v1.0, character swap)..."
+    hf_download "lightx2v/Minimax-h3-Turbo" "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors" "$BASE_DIR/loras"
+
+    step "h3_character_swap_v1.5.safetensors (LoRA - H3 Character Swap V1.5, the Relay V2 workflow)..."
+    hf_download "akatz-ai/MiniMax-H3-Character-Swap-LoRA" "h3_character_swap_v1.5.safetensors" "$BASE_DIR/loras"
+
+    step "h3_character_swap_pro4500_1000.safetensors (LoRA - H3 Character Swap V1, the single-pass V1 Ref2VA workflow)..."
+    hf_download "akatz-ai/MiniMax-H3-Character-Swap-LoRA" "h3_character_swap_pro4500_1000.safetensors" "$BASE_DIR/loras"
+else
+    echo "  Skipping character swap models (enable with --swap)"
 fi
-
-step "sam3.1_multiplex_fp16.safetensors (SAM 3.1 - person masks for character swap)..."
-hf_download "Comfy-Org/sam3.1" "checkpoints/sam3.1_multiplex_fp16.safetensors" "$BASE_DIR"
-
-step "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors (LoRA - FL2V turbo 8-step v1.0, character swap)..."
-hf_download "lightx2v/Minimax-h3-Turbo" "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors" "$BASE_DIR/loras"
-
-step "h3_character_swap_v1.5.safetensors (LoRA - H3 Character Swap V1.5, the Relay V2 workflow)..."
-hf_download "akatz-ai/MiniMax-H3-Character-Swap-LoRA" "h3_character_swap_v1.5.safetensors" "$BASE_DIR/loras"
-
-step "h3_character_swap_pro4500_1000.safetensors (LoRA - H3 Character Swap V1, the single-pass V1 Ref2VA workflow)..."
-hf_download "akatz-ai/MiniMax-H3-Character-Swap-LoRA" "h3_character_swap_pro4500_1000.safetensors" "$BASE_DIR/loras"
 
 # ── 2-stage latent upscale: Singularity Pruned v1.3 comes from diffusion choice 5 ──
 
@@ -1317,7 +1331,6 @@ for _wf in $SELECTED_WORKFLOWS; do
     esac
 done
 echo "👉 Diffusion model on disk: $(basename "$DIFFUSION_FILE")"
-echo "👉 Character swap: h3-relay + SAM 3.1 + FL2V turbo 8-step + h3_character_swap_v1.5 (Relay V2) + h3_character_swap_pro4500_1000 (V1 Ref2VA), every run"
 echo "👉 Turbo-slot LoRAs on disk: $SELECTED_LORAS (pick only these on the Render page)"
 echo "👉 Upload an image in the LoadImage node"
 if [ -n "$CF_URL" ]; then
