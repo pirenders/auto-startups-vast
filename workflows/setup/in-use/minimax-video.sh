@@ -1297,7 +1297,7 @@ if [ "$PLATFORM" = "lium" ] && [ "$COMFY_READY" = "1" ]; then
         nohup cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${COMFY_LOCAL_PORT}" >"$CF_LOG" 2>&1 &
     fi
     for i in $(seq 1 30); do
-        CF_URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$CF_LOG" 2>/dev/null | head -1 || true)
+        CF_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$CF_LOG" 2>/dev/null | head -1 || true)
         [ -n "$CF_URL" ] && break
         sleep 1
     done
